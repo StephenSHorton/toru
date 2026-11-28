@@ -13,6 +13,7 @@ const { mount } = await import("@ui-sdk/core/testing");
 const { createAgent } = await import("@ui-sdk/core/agent");
 const { board, nameLines, facing, dotGrid, dotLevel, dotMinGap, dotBackground } = await import("../src/whiteboard/board");
 const { edgePath } = await import("../src/whiteboard/edge-path");
+const { setWheelMode, wheelModeKey } = await import("../src/whiteboard/wheel-mode");
 
 type Blocks = import("../src/whiteboard/board").BoardBlocks;
 
@@ -221,6 +222,29 @@ await b.settle();
     wheel({ deltaX: -30, deltaY: 4, clientX: 500, clientY: 300 });
     ok("a sideways wheel pans sideways", b.state.viewport.x === start.x - 170 && b.state.viewport.zoom === start.zoom, b.state.viewport);
     ok("a sideways wheel starts no zoom", b.api.wheelZoom.target() === null);
+  }
+  {
+    // The Touchpad mode (whiteboard#63): the board's own wheel handler reads
+    // the mode picked in the toolbar on each event.
+    setWheelMode("touchpad");
+    ok("picking Touchpad is saved for the next session", localStorage.getItem(wheelModeKey) === "touchpad");
+    const start = { ...b.state.viewport };
+    const e = wheel({ deltaY: 60, deltaX: -20, clientX: 500, clientY: 300 });
+    ok("touchpad: a two-finger scroll pans both ways, at once", b.state.viewport.x === start.x + 20 && b.state.viewport.y === start.y - 60 && b.state.viewport.zoom === start.zoom, b.state.viewport);
+    ok("touchpad: a scroll takes the event from the page", e.defaultPrevented);
+    ok("touchpad: a scroll starts no zoom", b.api.wheelZoom.target() === null);
+    const cursor = { x: 500, y: 300 };
+    const pinned = under(cursor.x, cursor.y);
+    for (let i = 0; i < 5; i++) wheel({ deltaY: -10, clientX: cursor.x, clientY: cursor.y }, { ctrlKey: true });
+    await glided();
+    ok("touchpad: a pinch zooms, following the fingers", Math.abs(b.state.viewport.zoom - start.zoom * Math.exp(0.5)) < 1e-9, b.state.viewport);
+    ok("touchpad: a pinch keeps the point under the cursor", near(under(cursor.x, cursor.y), pinned));
+    setWheelMode("mouse");
+    ok("picking Mouse is saved for the next session", localStorage.getItem(wheelModeKey) === "mouse");
+    const z = b.state.viewport.zoom;
+    wheel({ deltaY: -100, clientX: cursor.x, clientY: cursor.y });
+    await glided();
+    ok("mouse again: the plain wheel zooms a notch", Math.abs(b.state.viewport.zoom - z * Math.exp(0.2)) < 1e-9, b.state.viewport);
   }
   {
     // A zoom key during a glide wins, and the glide stops.

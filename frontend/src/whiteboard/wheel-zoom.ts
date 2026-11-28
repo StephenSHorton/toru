@@ -8,7 +8,10 @@
 // A touchpad's two-finger scroll up and down reaches the page as plain wheel
 // events, the same as a high-resolution mouse wheel's (WebView2 sets nothing
 // that tells them apart), so it zooms too, smoothly, since its small steps
-// add up like the wheel's.
+// add up like the wheel's. So the board has a Touchpad mode
+// (whiteboard#63, wheel-mode.ts) the person picks: there the plain wheel pans
+// both ways at once, as UI SDK's viewport.wheel did, and Ctrl and the wheel
+// (a pinch) still zoom. Mouse, where the plain wheel zooms, is the default.
 //
 // How it glides: each wheel event moves a target zoom (kept as a logarithm,
 // so a notch in and a notch out cancel), and each animation frame the zoom
@@ -49,6 +52,8 @@ export type WheelZoomOptions = {
   surface: () => HTMLElement | null | undefined
   minZoom: () => number
   maxZoom: () => number
+  /** Mouse (the plain wheel zooms, the default) or Touchpad (it pans). */
+  mode?: () => "mouse" | "touchpad"
   /** For checks: the frame clock. The page's requestAnimationFrame by default. */
   frame?: (callback: (time: number) => void) => number
   cancelFrame?: (id: number) => void
@@ -144,6 +149,11 @@ export function createWheelZoom(options: WheelZoomOptions) {
       const point = { x: event.clientX, y: event.clientY }
       if (event.ctrlKey || event.metaKey) {
         if (dy) zoom(-dy * pinchPerPixel, point)
+        return
+      }
+      // Touchpad: a two-finger scroll pans, both ways at once.
+      if (options.mode?.() === "touchpad") {
+        if (dx || dy) options.viewport.panBy(-dx, -dy, { reason: "wheel", event })
         return
       }
       // A sideways wheel, or a touchpad scrolled mostly sideways, pans.

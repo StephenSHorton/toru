@@ -1417,7 +1417,18 @@ steps. So two fingers up and down zoom at the cursor, smoothly, since the small
 steps add up the same way. The dominant axis of each event decides: mostly
 sideways pans sideways, mostly up or down zooms. Panning with a touchpad is now a
 drag on empty space, two fingers sideways, or Shift and two fingers. Miro gives a choice between mouse and
-touchpad for this; that switch isn't built.
+touchpad for this; the board has it too (below, whiteboard#63).
+
+**Mouse or Touchpad (whiteboard#63).** Since the two can't be told apart, the
+toolbar has a switch beside Light/Dark: a mouse icon (Mouse: the wheel zooms,
+as above; the default) and a touchpad icon (Touchpad: a two-finger scroll pans
+both ways at once, as UI SDK's `viewport.wheel` did before whiteboard#62, and
+a pinch still zooms with the fingers). Shift and the wheel pan sideways in
+both. `frontend/src/whiteboard/wheel-mode.ts` keeps the choice in the window's
+localStorage (`toru.whiteboard.wheel`), like the drawing bar's tool and pen, so
+every board and the next session open with it; the wheel handler reads it on
+each event, so a switch takes effect at once, and another open board window
+follows it through the storage event.
 
 **How it glides.** Each wheel event moves a target zoom, kept as a
 logarithm so a notch in and a notch out cancel. Each animation frame, the
@@ -1450,8 +1461,10 @@ the cursor moves.
   Touch keeps UI SDK's, for its two-finger pinch.
 
 **Checked by** `bun run test:wheel-zoom` (`scripts/wheel-zoom-check.ts`, the
-glide frame by frame on a 238 Hz clock of its own, 29 checks),
-`bun run test:board` (the wheel on the mounted board in happy-dom),
+glide frame by frame on a 238 Hz clock of its own, and both wheel modes and
+that the choice is saved, 39 checks),
+`bun run test:board` (the wheel on the mounted board in happy-dom, in both
+modes),
 `bun run test:wheel-together` (`scripts/wheel-together-check.ts`, 32 checks:
 a middle drag, a Space drag and a left drag on empty space during a glide,
 the wheel during a drag, the wheel over the Space hand, and the dot grid frame

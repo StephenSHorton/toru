@@ -7,7 +7,7 @@ import { Window } from "@wailsio/runtime";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@ui-sdk/react/menu";
 import { Checkbox, CheckboxIndicator } from "@ui-sdk/react/checkbox";
 import { Toggle, ToggleGroup } from "@ui-sdk/react/toggle";
-import { CheckIcon, ChevronDownIcon, DownloadIcon, LayoutGridIcon, LayoutTemplateIcon, MoonIcon, PencilIcon, SunIcon, XIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, DownloadIcon, LayoutGridIcon, LayoutTemplateIcon, MoonIcon, MouseIcon, PencilIcon, SunIcon, TouchpadIcon, XIcon } from "lucide-react";
 import { registerAgentCommand } from "@/lib/agent";
 import { AskPerson, createAskPerson } from "@/whiteboard/ask-person";
 import { BlockGallery } from "@/whiteboard/BlockGallery";
@@ -22,6 +22,7 @@ import { PropsPanel, usePropsSelection } from "@/whiteboard/PropsPanel";
 import { boardTemplates, templateBoard } from "@/whiteboard/templates";
 import type { LiveBoard } from "@/whiteboard/live";
 import { boardThemes, parseTheme, setBoardTheme, useBoardTheme, useWindowTheme } from "@/whiteboard/theme";
+import { parseWheelMode, setWheelMode, useWheelMode, wheelModes } from "@/whiteboard/wheel-mode";
 import { agentSource, httpBase, openLive, sourceOf, typing, withAgent } from "@/whiteboard/window";
 import { SharePopover, goShare, httpShare } from "@/whiteboard/share";
 import "@/whiteboard/toru-ui-sdk.css";
@@ -398,6 +399,7 @@ function SampleToolbar({
         </Checkbox>
         Snap to grid
       </label>
+      <WheelSwitch />
       <ThemeSwitch />
       {share}
     </div>
@@ -423,6 +425,32 @@ function ThemeSwitch() {
       {boardThemes.map((t) => (
         <Toggle key={t.theme} value={t.theme} aria-label={`${t.title} theme`} title={`${t.title} theme`} data-theme-option={t.theme}>
           {t.theme === "light" ? <SunIcon aria-hidden="true" /> : <MoonIcon aria-hidden="true" />}
+        </Toggle>
+      ))}
+    </ToggleGroup>
+  );
+}
+
+// The wheel: Mouse (the wheel zooms, the default) or Touchpad (two-finger
+// scroll pans, pinch zooms), for every board; kept in localStorage
+// (whiteboard/wheel-mode.ts), since WebView2 can't tell the two apart.
+function WheelSwitch() {
+  const mode = useWheelMode();
+  return (
+    <ToggleGroup
+      aria-label="Wheel"
+      data-slot="wheel-switch"
+      deselectable={false}
+      value={[mode]}
+      onValueChange={(value) => {
+        const m = parseWheelMode(value[0]);
+        if (m && m !== mode) setWheelMode(m);
+      }}
+      className="flex"
+    >
+      {wheelModes.map((m) => (
+        <Toggle key={m.mode} value={m.mode} aria-label={`${m.title}: ${m.does}`} title={`${m.title}: ${m.does}`} data-wheel-option={m.mode}>
+          {m.mode === "mouse" ? <MouseIcon aria-hidden="true" /> : <TouchpadIcon aria-hidden="true" />}
         </Toggle>
       ))}
     </ToggleGroup>

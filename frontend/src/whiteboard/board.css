@@ -384,8 +384,8 @@
     text-align: center;
   }
 
-  /* The toolbar's Light/Dark switch (routes/Whiteboard.tsx): two icon toggles. */
-  [data-slot="theme-switch"] [data-slot="toggle"] {
+  /* The toolbar's Mouse/Touchpad and Light/Dark switches (routes/Whiteboard.tsx): two icon toggles each. */
+  :is([data-slot="wheel-switch"], [data-slot="theme-switch"]) [data-slot="toggle"] {
     display: grid;
     place-items: center;
     width: 32px;

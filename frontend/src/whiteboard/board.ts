@@ -45,6 +45,7 @@ import {
 } from "@ui-sdk/core"
 import { edgePath, type EdgeSide } from "./edge-path"
 import { createWheelZoom } from "./wheel-zoom"
+import { wheelMode } from "./wheel-mode"
 import type { InkStroke } from "./ink"
 import { layout, type LayoutKind, type LayoutOptions } from "./layout"
 
@@ -701,12 +702,14 @@ const board = /* @__PURE__ */ definePrimitive({
       maxZoom: () => 4,
     })
     // The wheel zooms toward the cursor and glides (wheel-zoom.ts), in place
-    // of UI SDK's viewport.wheel, which pans unless Ctrl is held.
+    // of UI SDK's viewport.wheel, which pans unless Ctrl is held. In the
+    // Touchpad mode the person can pick (wheel-mode.ts) it pans as that did.
     const wheelZoom = createWheelZoom({
       viewport,
       surface: () => context.element("root"),
       minZoom: () => 0.1,
       maxZoom: () => 4,
+      mode: wheelMode,
     })
     context.onDestroy(wheelZoom.stop)
 
