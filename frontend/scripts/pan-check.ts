@@ -215,6 +215,29 @@ for (const [name, target] of [
   ok(`letting go on ${name} hides it`, !b.state.hand && hand.hidden);
 }
 
+// A press on a tool's surface (the pen's, a shape tool's) leaves focus on
+// the drawing bar's button that picked the tool; the board takes it, so
+// Space held next is the hand and not that button's press.
+{
+  const surface = document.createElement("div");
+  surface.setAttribute("data-board-empty", "");
+  b.root.append(surface);
+  const button = b.part("zoom-in")!;
+  button.focus();
+  const down = new PointerEvent("pointerdown", { pointerId: 90, pointerType: "mouse", button: 0, buttons: 1, clientX: 700, clientY: 400, bubbles: true, cancelable: true });
+  down.preventDefault = () => {};
+  surface.dispatchEvent(down);
+  surface.dispatchEvent(new PointerEvent("pointerup", { pointerId: 90, pointerType: "mouse", button: 0, buttons: 0, clientX: 700, clientY: 400, bubbles: true }));
+  await b.settle();
+  ok("a press on a tool's surface moves focus from a toolbar button to the board", document.activeElement === b.root, document.activeElement?.outerHTML.slice(0, 60));
+  key("keydown", b.root);
+  await b.settle();
+  ok("...so holding Space next is the hand", b.state.hand);
+  key("keyup", b.root);
+  await b.settle();
+  surface.remove();
+}
+
 // The window losing focus mid-hold (Alt+Tab) drops the hand.
 {
   key("keydown", b.root);

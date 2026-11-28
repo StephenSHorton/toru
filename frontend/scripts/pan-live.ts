@@ -212,6 +212,36 @@ try {
     ok(`1. middle press on ${name} keeps the zoom`, after.zoom === before.zoom, [before.zoom, after.zoom]);
   }
 
+  // A block half off the board's bottom edge: a press that focuses it pans
+  // the camera to show it whole (the jump Stephen saw).
+  {
+    await clearSelection();
+    const sp = await spots();
+    const edge = await evaluate<{ left: number; width: number; top: number; height: number; boardBottom: number; id: string } | null>(`(() => {
+      const board = document.querySelector('[data-slot="board"]').getBoundingClientRect();
+      const b = document.querySelector('[data-slot="board-block"][data-block="${sp.block.id}"]').getBoundingClientRect();
+      return { left: b.left, width: b.width, top: b.top, height: b.height, boardBottom: board.bottom, id: "${sp.block.id}" };
+    })()`);
+    // Pan with a left drag on empty space until the block's middle is on the board's bottom edge.
+    const shift = edge!.boardBottom - (edge!.top + edge!.height / 2);
+    await drag(sp.empty, 0, 0, shift);
+    const at = { x: sp.block.x, y: edge!.boardBottom - Math.min(20, edge!.height / 4) };
+    const hit = await evaluate<string | null>(`document.elementFromPoint(${at.x}, ${at.y})?.closest('[data-slot="board-block"]')?.dataset.block ?? null`);
+    ok("1. (set-up) a block lies half off the board's bottom edge", hit === edge!.id, { hit, want: edge!.id });
+    const before = await read();
+    const mid = await drag(at, 1, 40, -20);
+    const after = await read();
+    ok("1. middle press on a block half off the edge doesn't jump to show it", Math.abs(mid.x - before.x - 40) < 1 && Math.abs(mid.y - before.y + 20) < 1, { mid: [mid.x - before.x, mid.y - before.y] });
+    ok("1. ...it pans by the drag only", Math.abs(after.x - before.x - 40) < 1 && Math.abs(after.y - before.y + 20) < 1, { dx: after.x - before.x, dy: after.y - before.y });
+    ok("1. ...and selects nothing", after.selected.length === 0, after.selected);
+    // 1 fits the board again.
+    await clearSelection();
+    await evaluate(`document.querySelector('[data-slot="board"]').focus()`);
+    await send("Input.dispatchKeyEvent", { type: "keyDown", key: "1", code: "Digit1", windowsVirtualKeyCode: 49, text: "1" });
+    await send("Input.dispatchKeyEvent", { type: "keyUp", key: "1", code: "Digit1", windowsVirtualKeyCode: 49 });
+    await sleep(300);
+  }
+
   // ── 2. Holding Space ──
   // Select a block (a click), then hold Space with key repeat and drag.
   {
@@ -277,6 +307,38 @@ try {
     ok("2. ...with the pen's own cursor", (await cursorAt(sp.empty)) !== "grab");
     await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
     await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  }
+
+  // The pen picked with a click on the drawing bar, and a stroke drawn:
+  // focus is left on the bar's button, and Space must still be the hand.
+  {
+    await clearSelection();
+    const sp = await spots();
+    const penAt = await evaluate<Point>(`(() => { const r = document.querySelector('[data-part="drawing-tools"] [data-tool="pen"]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    await mouse("mouseMoved", penAt, null);
+    await mouse("mousePressed", penAt, 0);
+    await mouse("mouseReleased", penAt, 0);
+    await sleep(100);
+    const picked = await read();
+    ok("2. (set-up) a click on the bar's pen picks the pen", picked.tool === "pen", picked.tool);
+    await drag(sp.empty, 0, 30, 30);
+    const drawn = await read();
+    ok("2. (set-up) the pen draws a stroke", drawn.ink === picked.ink + 1, [picked.ink, drawn.ink]);
+    const focus = drawn.active;
+    await space("keyDown");
+    await sleep(50);
+    const grab = await cursorAt(sp.empty);
+    ok("2. after picking the pen in the bar and drawing, holding Space shows the hand", grab === "grab", { grab, focusWas: focus });
+    const before = await read();
+    await drag(sp.empty, 0, -35, 25);
+    await space("keyUp");
+    await sleep(80);
+    const after = await read();
+    ok("2. ...a Space drag pans and draws nothing", Math.abs(after.x - before.x + 35) < 1 && Math.abs(after.y - before.y - 25) < 1 && after.ink === before.ink, { dx: after.x - before.x, dy: after.y - before.y, ink: [before.ink, after.ink] });
+    ok("2. ...and the pen is still on", after.tool === "pen", after.tool);
+    await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await sleep(80);
   }
 
   // ── 3. Space types in a sticky ──

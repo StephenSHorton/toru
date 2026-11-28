@@ -470,7 +470,25 @@ function bindPan(el: HTMLElement, api: PanApi) {
   const middle = (event: MouseEvent) => event.button === 1 && (!("pointerType" in event) || (event as PointerEvent).pointerType !== "touch")
   const pointerdown = (event: PointerEvent) => {
     if (tap) tap.pressed = true
-    if (middle(event) && onCanvas(el, event.target)) api.panFrom(event, el)
+    if (middle(event) && onCanvas(el, event.target)) {
+      api.panFrom(event, el)
+      return
+    }
+    // A press on a tool's or the pen's surface keeps focus where it was (the
+    // surfaces prevent the press's default), often the drawing bar's button
+    // for the tool, which would take Space as its own press. The board takes
+    // focus instead, as a press on empty space gives it, so holding Space
+    // there is the hand. A text field keeps focus.
+    const target = event.target
+    if (event.button === 0 && target instanceof Element && target !== el && target.hasAttribute("data-board-empty") && target.getAttribute("data-slot") !== "board-world" && el.contains(target)) {
+      const doc = el.ownerDocument
+      const active = doc.activeElement
+      const world = el.querySelector('[data-slot="board-world"]')
+      const typingThere = active instanceof HTMLElement && (active.isContentEditable || active.matches(blockTextFields))
+      if (active !== el && !typingThere && !(active && world?.contains(active))) {
+        el.focus({ preventScroll: true })
+      }
+    }
   }
   // The press's own default, which focuses what's under it (a block, whose
   // focus reveals it) and starts the browser's autoscroll.
