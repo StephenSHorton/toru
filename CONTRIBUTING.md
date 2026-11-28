@@ -72,6 +72,7 @@ cd frontend && bun install --frozen-lockfile && bun run build && cd ..   # tsc +
 cd frontend && bun run test:frost && cd ..   # .frost keeps its blur in the built CSS
 cd frontend && bun run test:group-selectors && cd ..   # Tailwind's group-* rules rewritten so a hover restyles only what changes; same matches in Chrome or Edge
 cd frontend && bun run test:board && cd ..   # the whiteboard canvas (happy-dom)
+cd frontend && bun run test:pan && cd ..   # the whiteboard's middle-drag and Space panning (happy-dom); `bun run test:pan-live` drives it in headless Chrome or Edge
 cd frontend && bun run test:ink && cd ..     # the whiteboard pen; `bun scripts/ink-check.ts` rewrites its Go fixture
 cd frontend && bun run test:blocks && cd ..  # whiteboard blocks: agent-ready, match the Go catalog
 cd frontend && bun run test:templates && cd ..   # whiteboard templates and layout match Go's; `TORU_UPDATE_TEMPLATES=1 go test ./internal/board` rewrites the files they read

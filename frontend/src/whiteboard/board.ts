@@ -131,6 +131,12 @@ type BoardState = {
   editing: string | null
   /** Whether a press on empty space is panning the board, for its grabbing cursor. */
   panning: boolean
+  /**
+   * Whether Space is held over the board (whiteboard#60): the hand lies over
+   * it, so a left drag pans, whatever tool is on. Letting go puts the tool
+   * back, since the tool itself never changed.
+   */
+  hand: boolean
   grid: number
 }
 
@@ -396,15 +402,66 @@ function contentRect(blocks: BoardBlocks) {
 }
 
 /**
- * The dot grid's background size and position for a viewport, so each dot
- * stays on the same board point as the canvas pans and zooms. board.css draws
- * one dot in the middle of each tile, so tiles start half a spacing early.
+ * The closest two background dots may be on screen, in pixels. Zoomed out
+ * past it, the grid steps up to every 2nd dot (then every 4th, ...), as
+ * tldraw, Figma and Miro do, so the dots never bunch up (whiteboard#61).
+ */
+const dotMinGap = 12
+
+/**
+ * Which dots the grid shows at a zoom: `fine`, the spacing on screen of the
+ * finest dots shown (`dotGrid` times a power of 2, never finer than
+ * `dotGrid`), and `fade`, how strongly those show, 0 to 1. Every 2nd fine
+ * dot, the coarse grid, always shows in full. Fine dots fade in from
+ * `dotMinGap` apart (0) to twice that (1), so one level hands over to the
+ * next with no pop: with `fine` at twice `dotMinGap` every dot shows in full,
+ * which is what the next level shows as its coarse grid, its own fine dots
+ * at 0.
+ */
+function dotLevel(zoom: number) {
+  let fine = dotGrid * zoom
+  while (fine < dotMinGap) fine *= 2
+  const t = Math.min(1, Math.max(0, (fine - dotMinGap) / dotMinGap))
+  return { fine, fade: t * t * (3 - 2 * t) }
+}
+
+/**
+ * One layer of dots, 1px across on screen, at a strength from 0 to 1 of the
+ * theme's dot colour. The strength is rounded to 1/64 so a pan keeps the
+ * same string and the image isn't made again.
+ */
+function dotLayer(fade: number) {
+  if (fade >= 1) return "radial-gradient(circle, var(--board-dot) 1px, transparent 1.5px)"
+  const percent = Math.round(fade * 64) / 0.64
+  return `radial-gradient(circle, color-mix(in srgb, var(--board-dot) ${percent}%, transparent) 1px, transparent 1.5px)`
+}
+
+/**
+ * The dot grid's background for a viewport, so each dot stays on the same
+ * board point as the canvas pans and zooms. Each layer draws one dot in the
+ * middle of each tile, so tiles start half a spacing early. With the fine
+ * dots in full, one layer at the fine spacing; while they fade, the coarse
+ * grid in full and three layers of the fine dots between its dots, so no dot
+ * is drawn twice and every dot stays the same size and colour.
  */
 function dotBackground({ x, y, zoom }: Viewport) {
-  const size = dotGrid * zoom
+  const { fine, fade } = dotLevel(zoom)
+  const px = (v: number) => `${Math.round(v * 1000) / 1000}px`
+  if (fade >= 1) {
+    return {
+      "background-image": dotLayer(1),
+      "background-size": `${px(fine)} ${px(fine)}`,
+      "background-position": `${px(x - fine / 2)} ${px(y - fine / 2)}`,
+    }
+  }
+  const size = fine * 2
+  const x0 = x - fine
+  const y0 = y - fine
+  const between = dotLayer(fade)
   return {
-    "background-size": `${size}px ${size}px`,
-    "background-position": `${x - size / 2}px ${y - size / 2}px`,
+    "background-image": `${dotLayer(1)}, ${between}, ${between}, ${between}`,
+    "background-size": `${px(size)} ${px(size)}`,
+    "background-position": `${px(x0)} ${px(y0)}, ${px(x0 + fine)} ${px(y0)}, ${px(x0)} ${px(y0 + fine)}, ${px(x0 + fine)} ${px(y0 + fine)}`,
   }
 }
 
@@ -430,6 +487,115 @@ function resizeStyle(state: BoardState, key: string) {
   return box
     ? `--resize-x:${box.x}px;--resize-y:${box.y}px;--resize-width:${box.width}px;--resize-height:${box.height}px`
     : undefined
+}
+
+/** What bindPan needs of the board's api. */
+type PanApi = {
+  panFrom(event: PointerEvent, el: HTMLElement): void
+  spaceIsHand(event: KeyboardEvent, el: HTMLElement): boolean
+  setHand(on: boolean): void
+  focusedBlock(): string | null
+  selection: { toggle(key: string, details: { reason: "item-press"; event?: Event }): unknown }
+}
+
+/** Whether a press is on the board's canvas: its world, a surface over it, or the board itself. */
+function onCanvas(el: HTMLElement, target: EventTarget | null) {
+  if (target === el) return true
+  if (!(target instanceof Element) || !el.contains(target)) return false
+  return !!target.closest('[data-slot="board-world"], [data-board-empty]')
+}
+
+/**
+ * Pans like Figma, tldraw and Miro (whiteboard#60):
+ * - A middle press anywhere on the canvas, on a block, a line, a port or
+ *   empty space, pans from where it was pressed. It's taken in the window's
+ *   capture phase, before the block, line or tool under it sees it, so
+ *   nothing is selected, moved or drawn, and its default (focusing the block,
+ *   whose focus pans the camera to it; the browser's autoscroll) is stopped.
+ * - Holding Space shows the hand (the `hand` part), and a left drag on it
+ *   pans. Key repeat changes nothing. A tap of Space on a focused block,
+ *   with no repeat and no press while it's down, still selects it, as Space
+ *   did before.
+ * Space in a text field, or on a button or other control, stays its own.
+ */
+function bindPan(el: HTMLElement, api: PanApi) {
+  const view = el.ownerDocument.defaultView ?? window
+  const middle = (event: MouseEvent) => event.button === 1 && (!("pointerType" in event) || (event as PointerEvent).pointerType !== "touch")
+  const pointerdown = (event: PointerEvent) => {
+    if (tap) tap.pressed = true
+    if (middle(event) && onCanvas(el, event.target)) {
+      api.panFrom(event, el)
+      return
+    }
+    // A press on a tool's or the pen's surface keeps focus where it was (the
+    // surfaces prevent the press's default), often the drawing bar's button
+    // for the tool, which would take Space as its own press. The board takes
+    // focus instead, as a press on empty space gives it, so holding Space
+    // there is the hand. A text field keeps focus.
+    const target = event.target
+    if (event.button === 0 && target instanceof Element && target !== el && target.hasAttribute("data-board-empty") && target.getAttribute("data-slot") !== "board-world" && el.contains(target)) {
+      const doc = el.ownerDocument
+      const active = doc.activeElement
+      const world = el.querySelector('[data-slot="board-world"]')
+      const typingThere = active instanceof HTMLElement && (active.isContentEditable || active.matches(blockTextFields))
+      if (active !== el && !typingThere && !(active && world?.contains(active))) {
+        el.focus({ preventScroll: true })
+      }
+    }
+  }
+  // The press's own default, which focuses what's under it (a block, whose
+  // focus reveals it) and starts the browser's autoscroll.
+  const stopDefault = (event: MouseEvent) => {
+    if (middle(event) && onCanvas(el, event.target)) event.preventDefault()
+  }
+  let tap: { key: string | null; repeated: boolean; pressed: boolean } | null = null
+  const isSpace = (event: KeyboardEvent) => event.key === " " || event.code === "Space"
+  const keydown = (event: KeyboardEvent) => {
+    if (!isSpace(event)) return
+    if (tap) {
+      event.preventDefault()
+      event.stopPropagation()
+      tap.repeated = true
+      return
+    }
+    if (event.repeat || !api.spaceIsHand(event, el)) return
+    event.preventDefault()
+    event.stopPropagation()
+    const target = event.target instanceof HTMLElement ? event.target : null
+    const key = target?.getAttribute("data-slot") === "board-block" && el.contains(target) ? api.focusedBlock() : null
+    tap = { key, repeated: false, pressed: false }
+    api.setHand(true)
+  }
+  const keyup = (event: KeyboardEvent) => {
+    if (!isSpace(event) || !tap) return
+    event.preventDefault()
+    event.stopPropagation()
+    const was = tap
+    tap = null
+    api.setHand(false)
+    if (was.key && !was.repeated && !was.pressed) {
+      api.selection.toggle(was.key, { reason: "item-press", event })
+    }
+  }
+  const blur = () => {
+    tap = null
+    api.setHand(false)
+  }
+  view.addEventListener("pointerdown", pointerdown, true)
+  view.addEventListener("mousedown", stopDefault, true)
+  view.addEventListener("auxclick", stopDefault, true)
+  view.addEventListener("keydown", keydown, true)
+  view.addEventListener("keyup", keyup, true)
+  view.addEventListener("blur", blur)
+  return () => {
+    view.removeEventListener("pointerdown", pointerdown, true)
+    view.removeEventListener("mousedown", stopDefault, true)
+    view.removeEventListener("auxclick", stopDefault, true)
+    view.removeEventListener("keydown", keydown, true)
+    view.removeEventListener("keyup", keyup, true)
+    view.removeEventListener("blur", blur)
+    api.setHand(false)
+  }
 }
 
 const board = /* @__PURE__ */ definePrimitive({
@@ -460,6 +626,7 @@ const board = /* @__PURE__ */ definePrimitive({
       connecting: null,
       editing: null,
       panning: false,
+      hand: false,
       grid: options.grid ?? 8,
     }
   },
@@ -472,7 +639,7 @@ const board = /* @__PURE__ */ definePrimitive({
   // The agent bridge's snapshot shows these whole: every block by id with its
   // label and box, every line with its name, and the selection.
   controlled: ["blocks", "lines", "selected"],
-  live: ["moving", "resizing", "lasso", "viewport", "connecting", "editing", "panning"],
+  live: ["moving", "resizing", "lasso", "viewport", "connecting", "editing", "panning", "hand"],
   agent: {
     actions: [
       "select",
@@ -542,6 +709,46 @@ const board = /* @__PURE__ */ definePrimitive({
       maxZoom: () => 4,
     })
     context.onDestroy(wheelZoom.stop)
+
+    // A mouse or pen drag that pans: each move pans by how far the pointer
+    // moved since the last one, and keeps the zoom as it is now. UI SDK's
+    // viewport.pointerdown pans from the viewport at the press, zoom and all,
+    // so the wheel zooming during a drag snapped back on the next move
+    // (whiteboard#62). Touch keeps UI SDK's, for its two-finger pinch.
+    let stopDrag: (() => void) | undefined
+    context.onDestroy(() => stopDrag?.())
+    const dragPan = (event: PointerEvent) => {
+      const surface = context.element("root")
+      if (!surface || event.pointerType === "touch") {
+        viewport.pointerdown(event)
+        return
+      }
+      event.preventDefault()
+      stopDrag?.()
+      try {
+        surface.setPointerCapture(event.pointerId)
+      } catch {}
+      let last = { x: event.clientX, y: event.clientY }
+      const move = (e: PointerEvent) => {
+        if (e.pointerId !== event.pointerId) return
+        const dx = e.clientX - last.x
+        const dy = e.clientY - last.y
+        last = { x: e.clientX, y: e.clientY }
+        if (dx || dy) viewport.panBy(dx, dy, { reason: "drag", event: e })
+      }
+      const up = (e: PointerEvent) => {
+        if (e.pointerId === event.pointerId) stopDrag?.()
+      }
+      surface.addEventListener("pointermove", move)
+      surface.addEventListener("pointerup", up)
+      surface.addEventListener("pointercancel", up)
+      stopDrag = () => {
+        surface.removeEventListener("pointermove", move)
+        surface.removeEventListener("pointerup", up)
+        surface.removeEventListener("pointercancel", up)
+        stopDrag = undefined
+      }
+    }
     const roving = createRovingFocus<BoardState, { value: string }>(context, {
       slot: "block",
       key: "focused",
@@ -1130,9 +1337,6 @@ const board = /* @__PURE__ */ definePrimitive({
         ) {
           event.preventDefault()
           selection.toggleAll({ reason: "list-navigation", event })
-        } else if (event.key === " ") {
-          event.preventDefault()
-          selection.toggle(key, { reason: "item-press", event })
         } else if (event.key === "Escape" && selected.length) {
           change("selected", [], { reason: "escape-key", event })
         } else {
@@ -1189,6 +1393,68 @@ const board = /* @__PURE__ */ definePrimitive({
         event.stopPropagation()
         resize.pointerdown(event, blockOf(key), endOf(key) as ResizeHandle, el)
       },
+      /**
+       * Pans from a press, with the grabbing cursor until it's let go: a
+       * middle press anywhere on the board, or a left press on the hand.
+       * Nothing under it is focused, selected or moved, and the browser's
+       * middle-click autoscroll doesn't start (whiteboard#60).
+       */
+      panFrom(event: PointerEvent, el: HTMLElement) {
+        event.preventDefault()
+        event.stopPropagation()
+        if (!store.get().panning) {
+          const view = el.ownerDocument.defaultView ?? window
+          const end = (e: PointerEvent) => {
+            if (e.pointerId !== event.pointerId) return
+            view.removeEventListener("pointerup", end, true)
+            view.removeEventListener("pointercancel", end, true)
+            store.set({ panning: false })
+          }
+          view.addEventListener("pointerup", end, true)
+          view.addEventListener("pointercancel", end, true)
+          store.set({ panning: true })
+        }
+        dragPan(event)
+      },
+      /** The block with keyboard focus, if any. */
+      focusedBlock() {
+        return store.get().focused
+      },
+      /** Shows or hides the hand, while Space is held. */
+      setHand(on: boolean) {
+        if (store.get().hand !== on) {
+          store.set({ hand: on })
+        }
+      },
+      /** Whether Space held now would be the hand: not while typing, nor on a control. */
+      spaceIsHand(event: KeyboardEvent, el: HTMLElement) {
+        if (event.ctrlKey || event.metaKey || event.altKey || store.get().editing) {
+          return false
+        }
+        const doc = el.ownerDocument
+        const active = doc.activeElement
+        if (active instanceof HTMLElement && (active.isContentEditable || active.matches(blockTextFields))) {
+          return false
+        }
+        const target = event.target
+        if (target === doc.body || target === doc.documentElement || target === doc || target === doc.defaultView) {
+          return true
+        }
+        if (!(target instanceof Element) || !el.contains(target)) {
+          return false
+        }
+        if (target === el) {
+          return true
+        }
+        // A block, or the board's world; not a control in a block (a tick,
+        // a text field), nor the toolbars and panels drawn over the board.
+        const world = el.querySelector('[data-slot="board-world"]')
+        if (!world?.contains(target)) {
+          return false
+        }
+        const control = target.closest(blockControls)
+        return !(control && world.contains(control))
+      },
       rootKeydown(event: KeyboardEvent, el: HTMLElement) {
         if (event.target === el && !deleteKeydown(event)) {
           viewKeydown(event)
@@ -1229,7 +1495,7 @@ const board = /* @__PURE__ */ definePrimitive({
           view.addEventListener("pointercancel", end, true)
           store.set({ panning: true })
         }
-        viewport.pointerdown(event)
+        dragPan(event)
       },
     }
     return api
@@ -1254,8 +1520,9 @@ const board = /* @__PURE__ */ definePrimitive({
         }),
       }),
       // The dot grid (board.css) moves and scales with the canvas: a dot at
-      // every `dotGrid` board units from (0, 0). Background size and
-      // position aren't inherited, so changing them restyles the board alone;
+      // every `dotGrid` board units from (0, 0), stepping up as you zoom out
+      // (dotBackground). Background image, size and position aren't
+      // inherited, so changing them restyles the board alone;
       // a custom property here would restyle every element in it each frame.
       live: live<BoardState, any, {}>((state) => ({
         "data-connecting": state.connecting ? "" : undefined,
@@ -1285,10 +1552,36 @@ const board = /* @__PURE__ */ definePrimitive({
             ? undefined
             : new ResizeObserver(fitOnce)
         watch?.observe(el)
+        const stopPanKeys = bindPan(el, api)
         return () => {
           cancelAnimationFrame(frame)
           watch?.disconnect()
+          stopPanKeys()
         }
+      },
+    }),
+    // The hand: lies over the board while Space is held (whiteboard#60), so a
+    // left press pans, with its grab cursor, over any tool. Always in the
+    // page, hidden: putting an element in restyles the board (restyle-guards.ts).
+    hand: slot({
+      selects: ignoresBoard(),
+      attrs: () => ({
+        "aria-hidden": "true",
+        "data-board-empty": "",
+        style: css({ position: "absolute", inset: 0, "touch-action": "none" }),
+      }),
+      live: live<BoardState, any, {}>((state) => ({
+        hidden: state.hand ? undefined : "",
+        "data-active": state.hand ? "" : undefined,
+        "data-panning": state.hand && state.panning ? "" : undefined,
+      })),
+      on: {
+        pointerdown: (event, { el, api }) => {
+          const root = el?.parentElement?.closest<HTMLElement>('[data-slot="board"]')
+          if (root) {
+            api.panFrom(event, root)
+          }
+        },
       },
     }),
     world: slot({
@@ -1579,7 +1872,7 @@ const boardInstructions =
   "Enter edits the focused block's text and Escape stops editing; double-click a block to edit its text where you click. " +
   "Alt with an arrow moves the selection; Ctrl with an arrow resizes the block. Delete removes the selection. " +
   "C connects from the focused block: arrows choose a port, Enter connects, and connecting a joined pair again disconnects it. " +
-  "Plus and minus zoom, 0 goes back to 100%, 1 fits the board. Drag empty space to pan, Shift and drag to select an area."
+  "Plus and minus zoom, 0 goes back to 100%, 1 fits the board. Drag empty space, drag with the middle button, or hold Space and drag to pan; Shift and drag to select an area."
 
 export {
   blockControls,
@@ -1596,7 +1889,10 @@ export {
   type BoardOptions,
   type BoardRootState,
   contentRect,
+  dotBackground,
   dotGrid,
+  dotLevel,
+  dotMinGap,
   endOf,
   facing,
   handleNames,

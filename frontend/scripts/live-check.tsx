@@ -628,6 +628,8 @@ ok("no error shown", live.getState().error === null, live.getState().error);
   // Select it as a click on its line does (the board's own selection).
   el(rect.id)!.focus();
   key(el(rect.id)!, " ");
+  // A tap of Space selects when it's let go: held, it's the hand (whiteboard#60).
+  el(rect.id)!.dispatchEvent(new KeyboardEvent("keyup", { key: " ", bubbles: true, cancelable: true }));
   await settle();
   const handles = host.querySelectorAll<HTMLElement>('[data-slot="shape-handle"]');
   ok("a selected rectangle shows its four corner handles", handles.length === 4, handles.length);
@@ -679,6 +681,8 @@ ok("no error shown", live.getState().error === null, live.getState().error);
     await settle();
     el(rect.id)!.focus();
     key(el(rect.id)!, " ");
+    // A tap of Space selects when it's let go: held, it's the hand (whiteboard#60).
+    el(rect.id)!.dispatchEvent(new KeyboardEvent("keyup", { key: " ", bubbles: true, cancelable: true }));
     await settle();
   }
 

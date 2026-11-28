@@ -6,6 +6,9 @@
 // wheel-zoom-check.ts checks on its own clock: the plain wheel zooms toward the
 // cursor and glides, a fast spin builds up without overshooting, small steps
 // zoom smoothly, Ctrl and the wheel zoom, and Shift and the wheel pan sideways.
+// With whiteboard#60 and #61: the wheel during a middle drag and with Space
+// held zooms and the drag goes on panning, and the dot grid follows a glide
+// frame by frame with its dots never under 12 px apart.
 //
 //   bun scripts/board-wheel-live.ts --cdp 9339 [--url http://127.0.0.1:47830] [--board <file.toruboard>]
 //
@@ -190,6 +193,107 @@ console.log(`cursor at ${at.x}, ${at.y}`);
   console.log(`  the page saw Shift and the wheel as: ${JSON.stringify(r.events[0])}`);
   const s = await record(() => wheel(0, 0, 60));
   ok("a sideways wheel pans sideways", Math.abs(s.end.x - s.start.x + 60) < 0.5 && s.end.zoom === s.start.zoom, [s.start, s.end]);
+}
+
+// ── With whiteboard#60's pans and #61's dot grid ──────────────────────
+const mouse = (type: string, x: number, y: number, button: "left" | "middle" | "none", buttons: number) =>
+  send("Input.dispatchMouseEvent", { type, x, y, button, buttons, clickCount: type === "mouseMoved" ? 0 : 1, pointerType: "mouse" });
+const key = (type: "keyDown" | "keyUp", autoRepeat = false) =>
+  send("Input.dispatchKeyEvent", { type, key: " ", code: "Space", windowsVirtualKeyCode: 32, text: type === "keyDown" ? " " : undefined, autoRepeat });
+{
+  // The wheel during a middle drag.
+  await mouse("mouseMoved", at.x, at.y, "none", 0);
+  await mouse("mousePressed", at.x, at.y, "middle", 4);
+  await mouse("mouseMoved", at.x + 10, at.y + 5, "middle", 4);
+  const r = await record(async () => {
+    await send("Input.dispatchMouseEvent", { type: "mouseWheel", x: at.x + 10, y: at.y + 5, deltaX: 0, deltaY: -100, buttons: 4, pointerType: "mouse" });
+  });
+  ok("the wheel during a middle drag zooms in a notch", Math.abs(r.end.zoom / r.start.zoom - Math.exp(0.2)) < 1e-3, r.end.zoom / r.start.zoom);
+  const before = await evaluate<Cam>(`window.__wheel.cam()`);
+  await mouse("mouseMoved", at.x + 35, at.y - 10, "middle", 4);
+  await sleep(50);
+  const after = await evaluate<Cam>(`window.__wheel.cam()`);
+  ok("the middle drag goes on panning by the move after the wheel", Math.abs(after.x - before.x - 25) < 0.5 && Math.abs(after.y - before.y + 15) < 0.5, [before, after]);
+  ok("and doesn't snap the zoom back to where the drag began", after.zoom === before.zoom, [before.zoom, after.zoom]);
+  await mouse("mouseReleased", at.x + 35, at.y - 10, "middle", 0);
+  await sleep(100);
+  await record(() => wheel(100));
+}
+{
+  // Space held: the wheel zooms, and a Space drag during a glide pans.
+  await mouse("mouseMoved", at.x, at.y, "none", 0);
+  await mouse("mousePressed", at.x, at.y, "left", 1);
+  await mouse("mouseReleased", at.x, at.y, "left", 0);
+  await key("keyDown");
+  await sleep(50);
+  const shown = await evaluate<boolean>(`(() => { const h = document.querySelector('[data-slot="board-hand"]'); return !!h && !h.hidden; })()`);
+  ok("(set-up) holding Space shows the hand", shown);
+  const r = await record(async () => {
+    await wheel(-100);
+    await sleep(25);
+    await mouse("mousePressed", at.x, at.y, "left", 1);
+    await mouse("mouseMoved", at.x - 40, at.y + 10, "left", 1);
+    await mouse("mouseReleased", at.x - 40, at.y + 10, "left", 0);
+    await key("keyDown", true);
+  });
+  ok("with Space held, the wheel zooms a notch even with a Space drag in its glide", Math.abs(r.end.zoom / r.start.zoom - Math.exp(0.2)) < 1e-3, r.end.zoom / r.start.zoom);
+  // The drag moved the board by 40 left and 10 down on top of the zoom at the cursor.
+  const p = under(r.start);
+  const want = { x: at.x - 40 - p.x * r.end.zoom, y: at.y + 10 - p.y * r.end.zoom };
+  ok("the Space drag panned by the drag", Math.hypot(r.end.x - want.x, r.end.y - want.y) < 30, [r.end, want]);
+  await key("keyUp");
+  await sleep(50);
+  await record(() => wheel(100));
+}
+{
+  // The dot grid through a glide out to 10% and back, every frame.
+  await evaluate(`(() => {
+    const board = document.querySelector('[data-slot="board"]');
+    window.__dots = [];
+    const tick = () => { if (window.__dotsOn) window.__dots.push({ zoom: window.__wheel.cam().zoom, size: board.style.backgroundSize }); requestAnimationFrame(tick); };
+    window.__dotsOn = true; requestAnimationFrame(tick);
+  })()`);
+  for (let i = 0; i < 16; i++) {
+    await wheel(100);
+    await sleep(40);
+  }
+  await sleep(400);
+  for (let i = 0; i < 16; i++) {
+    await wheel(-100);
+    await sleep(40);
+  }
+  await sleep(400);
+  const dots = await evaluate<{ zoom: number; size: string }[]>(`(window.__dotsOn = false, window.__dots)`);
+  // #61's grid (board.ts dotLevel): the finest dots shown are 24 × 2ⁿ board
+  // units apart and never under 12 px on screen; while they fade in, the tile is twice their spacing.
+  const level = (zoom: number) => {
+    let fine = 24 * zoom;
+    while (fine < 12) fine *= 2;
+    const t = Math.min(1, Math.max(0, (fine - 12) / 12));
+    return { fine, fade: t * t * (3 - 2 * t) };
+  };
+  const tile = (zoom: number) => {
+    const { fine, fade } = level(zoom);
+    return fade >= 1 ? fine : fine * 2;
+  };
+  const wrong = dots.filter((d) => Math.abs(parseFloat(d.size) - tile(d.zoom)) > 0.01);
+  ok("every frame's dot grid is the one for that frame's zoom", dots.length > 100 && wrong.length === 0, { frames: dots.length, wrong: wrong.slice(0, 3) });
+  ok("the glide reached 10% and came back", Math.min(...dots.map((d) => d.zoom)) <= 0.1001, Math.min(...dots.map((d) => d.zoom)));
+  ok("the dots shown are never under 12 px apart", dots.every((d) => level(d.zoom).fine >= 12 - 1e-9));
+  let steepest = 0;
+  for (let i = 1; i < dots.length; i++) {
+    const dz = Math.abs(Math.log(dots[i].zoom / dots[i - 1].zoom));
+    const a = level(dots[i - 1].zoom), c = level(dots[i].zoom);
+    for (let n = 0; n <= 5; n++) {
+      const units = 24 * 2 ** n;
+      const s = (l: { fine: number; fade: number }, z: number) => (units >= (l.fine / z) * 2 - 1e-6 ? 1 : Math.abs(units - l.fine / z) < 1e-6 ? l.fade : 0);
+      const ds = Math.abs(s(c, dots[i].zoom) - s(a, dots[i - 1].zoom));
+      if (ds > 1e-9 && dz > 0) steepest = Math.max(steepest, ds / dz);
+    }
+  }
+  ok("no dot pops through the glide (strength never changes faster than its fade)", steepest <= 2.5, steepest);
+  const steps = dots.map((d, i) => (i ? Math.abs(Math.log(d.zoom / dots[i - 1].zoom)) : 0));
+  console.log(`  dot grid: ${dots.length} frames from ${Math.min(...dots.map((d) => d.zoom)).toFixed(3)} to ${Math.max(...dots.map((d) => d.zoom)).toFixed(3)}, largest zoom step a frame ${(Math.max(...steps) * 100).toFixed(1)}%`);
 }
 
 console.log(`board-wheel-live: ${pass} passed, ${fail} failed`);

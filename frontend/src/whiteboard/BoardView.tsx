@@ -26,6 +26,7 @@ const steadyBoard = Object.assign(((...args: Parameters<typeof board>) => board(
 const parts = createParts(steadyBoard, {
   root: "div",
   world: "div",
+  hand: "div",
   wire: "path",
   lasso: "div",
   "zoom-in": "button",
@@ -178,6 +179,8 @@ const Board = React.memo(function Board({ renderBlock, children, className, draw
         <parts.Lasso />
         <InkSurface pen={pen} />
         {drawing && <ToolSurface board={handle.api} tools={tools} settings={drawing} />}
+        {/* Over the tools while Space is held: a left drag pans (whiteboard#60). */}
+        <parts.Hand />
         <div data-slot="board-controls" className="frost">
           <parts.ZoomOut>
             <MinusIcon aria-hidden="true" />
