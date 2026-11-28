@@ -2,17 +2,25 @@
 
 Status: design, whiteboard#70, 2026-11-28. No code yet. For Stephen to read and decide.
 
-This brings Irori's huddle idea (Irori card #1029, `docs/design/call-agents.md` in the Irori repo) to Toru, to try it before it moves into Hearth. A Toru voice call gets one shared whiteboard. Each person's Claude is connected while the call runs, under a name its person picked. It follows the live transcript and writes every open question, answer, decision and task onto that board, where everyone watches it work. Nothing real starts during the call. Afterwards anyone divides the board into Hearth cards with their own Claude.
+This brings Irori's huddle idea (Irori card #1029, `docs/design/call-agents.md` in the Irori repo) forward. **The target is Hearth.** Toru is where parts of it get tried first, because Toru already has calls, live transcripts and shared whiteboards. A call gets one shared whiteboard. Each person's Claude joins the call, under a name its person picked ("Claude" by default). It follows the live transcript and writes every open question, answer, decision and task onto that board, where everyone watches it work. Nothing real starts during the call. Afterwards anyone divides the board into Hearth cards with their own Claude.
 
 Irori is retired, so this carries over its ideas, not its code. Irori's numbers (§7) are Irori's measurements; nothing on Toru's path is measured yet.
 
 ## The short answer
 
-- **Toru runs each person's Claude itself**, on that person's own PC, as one held headless `claude -p` session per call with **no tools at all**. Toru's Go code decides when it looks (from the words, never on a timer), gives it a packet of what the room can already see, and turns the blocks it writes back into board changes. This is the one big choice; it is open question 1 (§12).
-- **The call's board is an ordinary shared board** (whiteboard#13), shared by whoever starts the huddle. Every assistant's writes are board changes stamped with who made them.
-- **One assistant per person writes what its own person says.** One of them, the chair, writes what belongs to nobody: the title, the end summary.
-- **"A question for whoever knows" changes most.** Irori answered it from a shared space's cards. Toru has no shared work list, so for the trial it works only from what people put on the board on purpose (§3, open question 3).
-- **After the call**, your own Claude Code, with both Toru's and Hearth's tools, reads the finished board and proposes cards; you confirm, it makes them, and it marks each board item with its card.
+**What Hearth should have, in your words** ("Claude actually has the ability to join an active call and listen for when someone mentions 'Claude' and also updates the board in semi-realtime even without us calling out its name"):
+
+1. **Claude is a call member.** Each person's Claude joins the call with them and shows in the call's roster beside its person: "Stephen · Claude, listening". On the board it has a live cursor like a person's.
+2. **Saying its name starts a turn.** "Claude, who has Windows signing?" wakes the speaker's own Claude, which answers on the board within a few seconds. "Blake's Claude, …" reaches Blake's.
+3. **Between those, it keeps the board in step on its own**, a few seconds behind what's said: each Claude notes its own person's questions, decisions and commitments as they finish speaking (§3, the ambient layer).
+
+**How, in both places:**
+- **Each person's Claude runs on that person's own computer**, as one held headless `claude -p` session per call with **no tools at all**. Code (Toru's Go now, Hearth later) decides when it looks, from the words and never on a timer, gives it a packet of what everyone in the call can already see, and turns the blocks it writes into board changes. Open question 1 (§12).
+- **One Claude per person writes what its own person says**, so they never repeat each other. One of them, the chair, writes what belongs to nobody: the title, the end summary.
+- **In Toru, the call's board is an ordinary shared board** (whiteboard#13), shared by whoever starts the huddle.
+- **"A question for whoever knows" needs shared work**, which Hearth has (a team's open cards) and Toru doesn't. Toru tries it only from what people put on the board on purpose (§3, open question 3).
+- **After the call**, your own Claude Code, with Toru's and Hearth's tools, reads the finished board and proposes cards; you confirm, it makes them, and it marks each board item with its card.
+- **Build order** (§11): Toru tests the name matching, the ambient notes, the board writes and the cost on real calls now; Hearth builds calls, the roster member and signed identity later, once usage allows.
 
 ## 1. Irori's decisions, mapped to Toru
 
@@ -24,7 +32,7 @@ Irori's §1 table, then the two questions its person settled under it, then the 
 | 2 | Everyone in the call sees it live; anyone outside reads it afterwards. | **Changes.** Everyone in the call sees the board live. Afterwards the board stays with each person as their copy, and the transcript on each PC that was in the call. Someone not in the call sees it only if a person shares the board again or sends the export. | Toru keeps nothing on a server. A room has no history for people who weren't there. |
 | 3 | No cards, tasks or real work during a live huddle. The canvas is everything. | **Carries over as is**, enforced in Go: the assistant has no tools, and the only things it can write are board items on this one board (§4). | This is the heart of the idea. |
 | 4 | After the call, anyone divides the canvas into cards with their own assistant. | **Changes.** "Their own assistant" is their own Claude Code with Toru's and Hearth's tools, not an in-app chat. Toru has no chat of its own (§8). | Hearth's tools already live in Claude Code; building a chat in Toru would duplicate it. |
-| 5 | Each person names their assistant; there's a default; the name shows and is how people call it. | **Carries over.** Default "Stephen's Claude". A chosen name shows as "Juno · Stephen's Claude". "Stephen" comes from the room name of the PC that sent the change, never from the text. | Same rule shared boards already use for who made a change. |
+| 5 | Each person names their assistant; there's a default; the name shows and is how people call it. | **Changes the default.** The default name is just "Claude", shown as "Claude · Stephen". Saying "Claude" wakes the speaker's own; "Blake's Claude" reaches Blake's. A person may still pick a name of their own ("Juno · Stephen"). "Stephen" comes from the room name of the PC that sent the change, never from the text. | Your direction: saying "Claude" starts a turn. The speaker's-own rule makes one word work with several Claudes in the call. |
 | 6 | No segregation by call: anyone in the space may read and follow. | **Changes.** In Toru the "space" is the room: anyone holding the room code. Everyone in the room can see the shared board; transcripts stay on the PCs that were in the call. | Toru has no workspaces. The room code is the only membership. |
 | 7 | Don't push it at ordinary agents; office assistants are always connected. | **Carries over.** Ordinary agents (a Claude Code session with Toru's MCP) are never pushed anything; they can read with `transcript.live` and `board.read` if they want. The huddle assistant connects when its person joins. | |
 | 8 | No fixed timer for invoking an assistant. | **Carries over as is.** Go collects lines for free and wakes the model only on the layers in §3. | |
@@ -41,7 +49,7 @@ Irori's §1 table, then the two questions its person settled under it, then the 
 
 - **Starting one.** In a call, anyone presses **Huddle board** on the call card. Their Toru makes a board named after the call ("Call, 28 Nov 15:04", renamable), shares it in the room, and opens it. Everyone else in the call gets it joined and opened, as `board.join` does today. Transcription must be on for assistants to have anything to hear; the button says so if it's off.
 - **Owner.** The starter's Toru owns the board (whiteboard#13): it holds the one undo history and stamps every change. A copy's changes go to it as requests.
-- **The owner leaving.** Shared boards end 13 s after the owner goes quiet, and don't survive a restart. For a huddle that's too fragile: if the starter drops, the board ends for everyone. Proposed: the owner's Toru keeps sharing the board until the call ends for everyone, even after its own person hangs up, and if the owner's PC really goes, the copy with the highest rev re-shares it as the new owner. This is a change to shared boards (card 2 in §11).
+- **The owner leaving.** Shared boards end 13 s after the owner goes quiet, and don't survive a restart. For a huddle that's too fragile: if the starter drops, the board ends for everyone. Proposed: the owner's Toru keeps sharing the board until the call ends for everyone, even after its own person hangs up, and if the owner's PC really goes, the copy with the highest rev re-shares it as the new owner. This is a change to shared boards (card T2 in §11).
 - **Ending.** When the last person hangs up, the owner stops sharing. Every copy stays as an ordinary board, labelled whose it was. That is the finished board everyone divides from.
 - **Who's who is weaker than Irori.** Room names are what each Toru says it is called. Anyone with the room code is trusted as a member and could call itself anything. Irori's rows were signed by each person's device key. For a trial between people who share a room code this is the same trust as the call itself. Hearth must do better (§8).
 
@@ -55,9 +63,9 @@ Go decides every wake, from the lines it already gets for the transcript. The mo
 
 | Layer | Fires when | Who looks | In Toru |
 |---|---|---|---|
-| **Named** | A line calls the assistant by name: "Juno, …", "Stephen's Claude, …", "my Claude, …" (only from its own person), or "Stephen's Juno" when two share a name. Only at the start or end of the line, and only when spoken *to*, not *about* ("Juno said…" doesn't). | That one assistant | Carries over: Irori §5's matcher, in Go, with its tests. |
+| **Named** | A line calls it by name: "Claude, …" (the speaker's own Claude), "Blake's Claude, …" (Blake's), a chosen name ("Juno, …"), or "Stephen's Juno" when two share a name. Only at the start or end of the line, and only when spoken *to*, not *about* ("Claude said…", "I'll ask Claude later" don't). | That one assistant | Carries over: Irori §5's matcher, in Go, with its tests. Irori's rule "the speaker's own wins" is what lets plain "Claude" work. |
 | **Asked** | A line from the assistant's **own** person ends in `?` or starts with a request ("do we", "can someone", "who's", "let's make"), isn't a tag question ("right?"), has 4+ words, and isn't to a named person ("Blake, did you push it?"). | That person's assistant only | Carries over. |
-| **Ambient digest** | Its own person has spoken at least 15 s since its last look, then a pause of 4 s or a change of speaker. Forced at 60 s of its person's talk. Never if its person is silent. | Every assistant, each for its own person | Carries over. |
+| **Ambient** | Its own person has finished at least one full sentence since its last look, then a pause of 2 s or a change of speaker. At least 10 s between looks; forced at 30 s of its person's talk. Never if its person is silent. | Every assistant, each for its own person | **Changes**: tighter than Irori's (15 s of talk, then a 4 s pause; 30 s between looks), so the board stays a few seconds behind what's said, as you asked. It costs more looks (§7). |
 | **Question for whoever knows** | A `question` item lands and this assistant's person put something on the board that matches it (below). | Each matching assistant, once per question | **Changes** (below). |
 | **End** | The call ends for everyone, and there's no summary yet. | The chair | Carries over. |
 
@@ -71,7 +79,7 @@ This is open question 3.
 
 From Irori §6, all in Go:
 - One look at a time per assistant; lines during a look go in the next.
-- Named calls from someone else: one look per caller per 15 s. Asked: every 15 s at most. Digest: 30 s apart at least.
+- Named calls from someone else: one look per caller per 15 s. Asked: every 15 s at most. Ambient: 10 s apart at least.
 - Only fresh lines (ended within 60 s) trigger. A PC back from a dropped network catches up without firing.
 - After a name match, wait for the same speaker's next line or 1.5 s, so "Juno, do we have anyone" + "on signing?" is one look.
 - A cap of 300 looks per assistant per call, then one note on the board.
@@ -112,7 +120,7 @@ From Irori §6, all in Go:
 ## 5. How the assistant runs
 
 - **A held session per call.** When the person joins a call with a huddle board, their Toru starts `claude -p --input-format stream-json --output-format stream-json --tools "" --strict-mcp-config --no-session-persistence --permission-mode dontAsk`, with stdin kept open. The first turn is the system prompt plus the packet (its reply ignored), which writes the cache so later looks are warm. Each look is one user message with the new lines; it reads until `result`, with a 60 s watchdog. Past about 60k tokens, or if it dies, the next look starts a fresh one from the title, the board and the last 5 minutes.
-- **It needs Claude Code on that PC**, signed in. If it isn't, the roster shows "Stephen's Claude: not connected (Claude Code isn't signed in)".
+- **It needs Claude Code on that PC**, signed in. If it isn't, the call card shows "Stephen · Claude: not connected (Claude Code isn't signed in)".
 - **Output is blocks**, anything else ignored, at most 5 items per look, each at most 2000 characters:
   ```
   <<item kind="question">>Who owns Windows signing?<</item>>
@@ -120,7 +128,7 @@ From Irori §6, all in Go:
   <<title>>Release planning<</title>>
   ```
   A `reply` id that isn't on the board is dropped (Irori's spike saw models write `reply="ITEM-ID"` literally).
-- **On the board**, each item is a new catalog block, `call-item`: `kind` (question, answer, decision, task, note, summary), `status` (open, settled, dropped, carded), `text`, `asker` (who called it, when someone else did), `why` (named, asked, digest, routed, end), `card` (the Hearth ref once it becomes one). A reply is a line from the answer to its question. The window shows it as "Juno · Stephen's Claude", with an agent mark.
+- **On the board**, each item is a new catalog block, `call-item`: `kind` (question, answer, decision, task, note, summary), `status` (open, settled, dropped, carded), `text`, `asker` (who called it, when someone else did), `why` (named, asked, ambient, routed, end), `card` (the Hearth ref once it becomes one). A reply is a line from the answer to its question. The window shows it as "Claude · Stephen" (or "Juno · Stephen"), with an agent mark.
 - **Fast acknowledgement.** On a name match, before the model runs, Go writes a placeholder item, "Juno is looking: do we have anyone on signing?", and the assistant's presence shows it typing there (whiteboard#69). The answer replaces it, or it becomes "Juno found nothing" / "Juno couldn't answer".
 - **Where it lives.** A new `internal/huddle` package: the matcher and layers (pure Go, tested like Irori's card 6), the packet, the held runner, the block parser, and the writes through `board.Service` as `agent:<name>`.
 
@@ -134,7 +142,7 @@ From Irori §6, all in Go:
 | **`board.*` commands** and `board.Service` | Built | The assistant's writes go through the same store and ops as everything else: one undo history, "who made it" on every block, the person's edits and the assistant's never clash. `board.read` is what the after-call Claude reads. |
 | **Shared boards** (whiteboard#13): one owner, copies, changes by request, stamped from the room sender | Built | The huddle board is one. Each assistant writes on its own person's copy; the owner stamps it `agent:Juno (Stephen)`. The owner is where the "assistants can't set status" check runs. |
 | **Presence for people** (whiteboard#65): cursors, selections, typing on shared boards, never saved | #65 is being worked, not landed | Shows who's at the board. The roster comes from it. |
-| **Presence for agents** (whiteboard#69): Claude shows up live like a person | Not started | Each assistant's cursor moves to where it writes and shows it typing. This is the "everyone sees it work live" part. Card 6 in §11 waits on it. |
+| **Presence for agents** (whiteboard#69): Claude shows up live like a person | Not started | Each assistant's cursor moves to where it writes and shows it typing. This is the "everyone sees it work live" part. Card T3 in §11 waits on it. |
 | **The room** (`internal/stream/room.go`): sealed messages on public MQTT brokers | Built | Everything rides it. No new network path, port or server. |
 
 ## 7. Cost, delay, and whose computer
@@ -144,7 +152,7 @@ From Irori §6, all in Go:
 **Cost (Irori's measurements, not Toru's).** Irori measured the same held session (no tools, about 5–6k tokens of priming, looks every 30 s with three people talking, restart past 60k), at API rates:
 - One hour, Haiku: about **$0.07 per assistant**.
 - One hour, Sonnet on low effort: about **$0.92 per assistant**, about 13 times Haiku.
-- Real calls should cost less: the digest only fires when its own person talks. On a Claude subscription it counts against that person's usage instead of money.
+- The ambient layer here looks up to every 10 s, three times Irori's 30 s, so a person who talks all hour could cost up to about $0.20 (Haiku) or $2.75 (Sonnet low) at API rates. Real calls should cost less: it only fires after its own person finishes a sentence, and a quiet person's Claude costs nothing. On a Claude subscription it counts against that person's usage instead of money.
 - Which model is open question 5.
 
 **Delay, from speaking to the item on everyone's board.** Only the look is measured (Irori: median 1.7 s Haiku, 2.2 s Sonnet low, worst 6.7 s in an hour). Everything else on Toru's path is unmeasured:
@@ -158,7 +166,7 @@ From Irori §6, all in Go:
 | A copy's change to the owner and back out to every copy | two broker hops, under 2 s, unmeasured |
 | **Spoken to answer on the board** | **about 4–10 s**, unmeasured |
 
-The placeholder (§5) should show within 2–4 s. Card 8 in §11 measures each step on two real PCs.
+The placeholder (§5) should show within 2–4 s. Card T4 in §11 measures each step on two real PCs.
 
 ## 8. After the call: dividing the board into Hearth cards
 
@@ -170,7 +178,10 @@ The placeholder (§5) should show within 2–4 s. Card 8 in §11 measures each s
 
 This needs no new Hearth feature: it's Claude Code with two MCPs. Toru adds only a short **"Divide into cards"** hint on a finished huddle board that shows the sentence to paste. The tool descriptions for `board.read` on a huddle board say "Make cards only after your person agrees to each one."
 
-**What Hearth needs later to take it over:**
+**What Hearth needs later to take it over** (the three things you asked for, then the rest):
+- **Claude as a call member**: Hearth's call roster lists each person's Claude beside them, with its state (listening, looking, not connected), and its cursor shows on the board. In Toru this is the call card's line and the board presence of whiteboard#69.
+- **Woken by its name**: the matcher and layer rules, carried over as Toru's Go tested them (or rewritten in Hearth's language from Toru's tests).
+- **Ambient updates a few seconds behind**: the ambient layer's timings, as card T4 measured them.
 - **Calls of its own**, or a way to receive Toru's lines: Hearth has no voice call today.
 - **Signed identity in the call.** Toru's room names are self-declared; Hearth knows its members. Every item, every "who asked", and the chair should come from Hearth's member identity.
 - **A shared, live board a team can see**: Hearth's own canvas, or Toru's board format kept.
@@ -193,26 +204,24 @@ Today anyone in a call can turn transcription on or off for the whole call, and 
 
 ## 11. Build order
 
-Separate cards, in dependency order. Each card passes the repo's check (`go test ./...` and the frontend checks in `CONTRIBUTING.md`). None of them waits on a date.
+Short on purpose. **Toru tests now** the parts that don't need Hearth: the name matching, the ambient notes, the board writes, the delay and the cost, on real calls. **Hearth builds later**, once usage allows, what only Hearth can: its own calls, Claude in its roster, signed identity, and the team's cards as shared work. Each Toru card passes the repo's check (`go test ./...` and the frontend checks in `CONTRIBUTING.md`).
 
-| # | Card | Waits for |
-|---|---|---|
-| 1 | **Huddle matcher and layers**: pure Go in `internal/huddle`: the name matcher, the five layers, skips, throttles, the hold, freshness, the cap, the chair order, the question-to-block match. Tests for every form and negative in Irori §5–6. | whiteboard#67 (language) |
-| 2 | **A shared board that outlives its owner's hang-up**: the owner keeps sharing until the call ends for everyone; if its PC goes, the copy with the highest rev takes over as owner. | — |
-| 3 | **`call-item` block**: the catalog type (kind, status, asker, why, card), its render with the assistant's label, replies as lines, and the owner refusing a status set from an `agent:` source. | — |
-| 4 | **Held session and packet**: the tool-less `claude -p` runner with stdin held open, the priming turn, the watchdog, restart from the seed past 60k; the packet from the board and the compact lines; the block parser. A test shows its arguments carry no MCP config and no tools. | whiteboard#68 (compact form) |
-| 5 | **Huddle board on the call card**: the Huddle board button, the board made and shared, everyone in the call joined to it, each person's assistant connected with its name (Settings: the name), the roster's "connected / not connected". | 2, 3 |
-| 6 | **The assistant at work**: lines fed to the layers, looks run, items written, placeholders, the chair, the title, the end summary, de-dupe; the assistant's live cursor and typing on the board. | 1, 4, 5, whiteboard#69 |
-| 7 | **Divide into cards**: the hint on a finished huddle board, and the tool-description lines; a written check that Claude Code with Toru and Hearth can divide a sample board. | 6 |
-| 8 | **Real check on two PCs**: a huddle between two Windows PCs, each assistant answering by name, the delay table in §7 filled with measured numbers, and the cost of a real hour on each model. | 6 |
+| # | Card | Where | Waits for |
+|---|---|---|---|
+| T1 | **Huddle rules**: pure Go in `internal/huddle`: the name matcher ("Claude", "Blake's Claude", chosen names, spoken to and not about), the five layers with the tighter ambient timing, skips, throttles, the hold, freshness, the cap, the chair order, the question-to-block match. Tests for every form and negative. | Toru, now | whiteboard#67 (language) |
+| T2 | **A huddle board in a call**: the Huddle board button on the call card; the board made, shared and joined by everyone in the call; a shared board that outlives its owner's hang-up; the `call-item` block; the owner refusing a status set from an `agent:` source; each person's Claude listed on the call card ("Claude · Stephen: listening / not connected"). | Toru, now | whiteboard#65 |
+| T3 | **Claude at work**: the tool-less held `claude -p` session, the packet from the board and the compact lines, the block parser, looks fired by T1's layers, placeholders, the chair, title and end summary, de-dupe, and Claude's live cursor and typing on the board. A test shows its arguments carry no MCP config and no tools. | Toru, now | T1, T2, whiteboard#68, whiteboard#69 |
+| T4 | **Real check, and dividing**: a huddle between two Windows PCs; each Claude answers by name and keeps the board in step between; §7's delay table filled with measured numbers and the cost of a real hour on each model; the "Divide into cards" hint, with Claude Code dividing the finished board into Hearth cards. | Toru, now | T3 |
+| H1 | **Hearth: Claude in a Hearth call**: calls (or Toru's lines) in Hearth, each person's Claude as a roster member, signed identity for every item. | Hearth, later | T4, and your go-ahead |
+| H2 | **Hearth: the huddle engine and board**: T1–T3 moved over, with the packet from the team's open cards (the full "question for whoever knows") and Divide as a Hearth action. | Hearth, later | H1 |
 
-Cards 1–4 can start together.
+T1 and T2 can start together.
 
 ## 12. Open questions for Stephen
 
 1. **Who runs each person's Claude?** Recommended: Toru runs a tool-less held session itself, as above. The alternative is your own Claude Code session following `transcript.live`: no new runner, but it has every tool you gave it (files, Hearth, mail), so a spoken "delete that board" or "make a card for this" could act; it polls on a timer instead of waking on words; and every poll is a model turn. That alternative breaks decisions 3 and 8.
-2. **Should the board outlive its owner's hang-up** (card 2)? Without it, the starter leaving ends the board for everyone mid-call.
+2. **Should the board outlive its owner's hang-up** (card T2)? Without it, the starter leaving ends the board for everyone mid-call.
 3. **"A question for whoever knows"**: keep the "What I'm on" blocks for the trial, or drop that layer until Hearth takes over and has shared cards?
 4. **Assistants by default?** Toru's transcription is off until someone turns it on. Should assistants join automatically whenever a huddle board is open and transcription is on (Irori's default), or does each person press "Bring my Claude"? And does it need its own switch, or is turning transcription off enough?
-5. **Which model?** Haiku (about $0.07 an hour per person, at API rates) or Sonnet on low (about $0.92)? Card 8 can measure both on real calls before you pick.
-6. **Default name**: "Stephen's Claude", or "Stephen's assistant" as Irori had?
+5. **Which model?** Haiku (about $0.07 an hour per person, at API rates) or Sonnet on low (about $0.92)? T4 can measure both on real calls before you pick.
+6. **How tight should "a few seconds behind" be?** This design looks after each finished sentence and a 2 s pause, at most every 10 s. Tighter feels more live and costs more looks; T4 measures both on a real call.
