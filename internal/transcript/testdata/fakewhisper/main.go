@@ -3,7 +3,9 @@
 // on the GPU (as the CUDA build does) and serves, "nogpu" serves without
 // saying so, "exit" quits at once. /inference answers with the mode, so a
 // test can tell which build transcribed (and "+vad" after it when started
-// with the voice detector).
+// with the voice detector). It writes the language it was started in (-l)
+// to "started-lang" and each request's language field to "asked-lang",
+// next to it.
 package main
 
 import (
@@ -20,7 +22,7 @@ func main() {
 	flag.String("host", "", "")
 	flag.String("m", "", "")
 	flag.String("t", "", "")
-	flag.String("l", "", "")
+	lang := flag.String("l", "", "")
 	flag.String("nth", "", "")
 	flag.String("public", "", "")
 	flag.Bool("nt", false, "")
@@ -32,6 +34,8 @@ func main() {
 	exe, _ := os.Executable()
 	raw, _ := os.ReadFile(filepath.Join(filepath.Dir(exe), "mode"))
 	mode := strings.TrimSpace(string(raw))
+	dir := filepath.Dir(exe)
+	_ = os.WriteFile(filepath.Join(dir, "started-lang"), []byte(*lang), 0o644)
 	switch mode {
 	case "exit":
 		os.Exit(1)
@@ -42,7 +46,8 @@ func main() {
 	if *vad {
 		answer += "+vad"
 	}
-	http.HandleFunc("/inference", func(w http.ResponseWriter, _ *http.Request) {
+	http.HandleFunc("/inference", func(w http.ResponseWriter, r *http.Request) {
+		_ = os.WriteFile(filepath.Join(dir, "asked-lang"), []byte(r.FormValue("language")), 0o644)
 		fmt.Fprintf(w, `{"text":%q}`, answer)
 	})
 	_ = http.ListenAndServe("127.0.0.1:"+*port, nil)

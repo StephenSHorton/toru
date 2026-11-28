@@ -15,6 +15,10 @@ import { Call as $Call, CancellablePromise as $CancellablePromise, Create as $Cr
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as transcript$0 from "../transcript/models.js";
+
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as $models from "./models.js";
 
 /**
@@ -234,6 +238,17 @@ export function SetTranscribe(on: boolean): $CancellablePromise<$models.State> {
 }
 
 /**
+ * SetTranscribeLanguage sets the language this person's own speech is
+ * transcribed in (a whisper code, or "auto" to guess each line), kept in
+ * this PC's call settings. It applies from the next line on.
+ */
+export function SetTranscribeLanguage(lang: string): $CancellablePromise<$models.State> {
+    return $Call.ByID(271679324, lang).then(($result: any) => {
+        return $$createType0($result);
+    });
+}
+
+/**
  * SetVoice saves the voice preferences: the noise suppression mode
  * (NoiseOff, NoiseStandard or NoiseAI) and devices. The call window applies
  * them at once.
@@ -241,6 +256,16 @@ export function SetTranscribe(on: boolean): $CancellablePromise<$models.State> {
 export function SetVoice(noiseMode: string, micDevice: string, speakerDevice: string): $CancellablePromise<$models.State> {
     return $Call.ByID(2559477025, noiseMode, micDevice, speakerDevice).then(($result: any) => {
         return $$createType0($result);
+    });
+}
+
+/**
+ * SpeechLanguages is what the Language setting offers: English, Auto, then
+ * the speech model's other languages by name.
+ */
+export function SpeechLanguages(): $CancellablePromise<transcript$0.Language[]> {
+    return $Call.ByID(300965292).then(($result: any) => {
+        return $$createType8($result);
     });
 }
 
@@ -300,3 +325,5 @@ const $$createType3 = $models.ICEServer.createFrom;
 const $$createType4 = $Create.Array($$createType3);
 const $$createType5 = $models.Monitor.createFrom;
 const $$createType6 = $Create.Array($$createType5);
+const $$createType7 = transcript$0.Language.createFrom;
+const $$createType8 = $Create.Array($$createType7);

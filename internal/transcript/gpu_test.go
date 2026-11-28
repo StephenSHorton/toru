@@ -86,7 +86,7 @@ var rtx = GPU{Name: "NVIDIA GeForce RTX 5080", Driver: "621.40"}
 
 func transcribeWith(t *testing.T, e *Engine) string {
 	t.Helper()
-	text, err := e.Transcribe(context.Background(), make([]int16, SampleRate))
+	text, err := e.Transcribe(context.Background(), make([]int16, SampleRate), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,5 +189,51 @@ func TestVoiceDetectorFetchedOnceOnStart(t *testing.T) {
 	e.fetchVAD = func(context.Context) error { return os.WriteFile(e.vadPath(), []byte("x"), 0o644) }
 	if got := transcribeWith(t, e); got != "cpu+vad" {
 		t.Fatalf("after fetching: %q", got)
+	}
+}
+
+// TestLanguageIsFixed: whisper starts in the chosen language, English by
+// default, never "auto" unless chosen, on the CPU build and the GPU build
+// alike; each request names it too; a new choice restarts the server in it.
+func TestLanguageIsFixed(t *testing.T) {
+	read := func(dir, name string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	for _, c := range []struct {
+		name string
+		gpu  GPU
+		mode string
+	}{{"cpu", GPU{}, ""}, {"gpu", rtx, "gpu"}} {
+		t.Run(c.name, func(t *testing.T) {
+			e := fakeEngine(t, c.gpu, c.mode)
+			dir := e.binDir()
+			if c.mode != "" {
+				dir = e.gpuDir()
+			}
+			if st := e.Status(); st.Language != "en" {
+				t.Errorf("status language before any line: %q, want en", st.Language)
+			}
+			for _, step := range []struct{ asked, want string }{
+				{"", "en"}, {"bogus", "en"}, {"de", "de"}, {"auto", "auto"}, {"en", "en"},
+			} {
+				if _, err := e.Transcribe(context.Background(), make([]int16, SampleRate), step.asked); err != nil {
+					t.Fatal(err)
+				}
+				if got := read(dir, "started-lang"); got != step.want {
+					t.Errorf("asked %q: started with -l %q, want %q", step.asked, got, step.want)
+				}
+				if got := read(dir, "asked-lang"); got != step.want {
+					t.Errorf("asked %q: request language %q, want %q", step.asked, got, step.want)
+				}
+				if got := e.Status().Device; (got == DeviceGPU) != (c.mode != "") {
+					t.Errorf("ran on %s", got)
+				}
+			}
+		})
 	}
 }

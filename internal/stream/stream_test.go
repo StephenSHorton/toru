@@ -233,3 +233,36 @@ func TestSameEncode(t *testing.T) {
 		t.Error("the manual value is unused in Auto")
 	}
 }
+
+// TestTranscribeLanguageSetting: English unless chosen (an older
+// stream.json has none), kept across restarts, untouched by the page's
+// SetSettings, and used for our own lines only.
+func TestTranscribeLanguageSetting(t *testing.T) {
+	for _, c := range []struct{ json, want string }{
+		{`{}`, "en"}, {`{"transcribeLanguage": ""}`, "en"}, {`{"transcribeLanguage": "klingon"}`, "en"},
+		{`{"transcribeLanguage": "de"}`, "de"}, {`{"transcribeLanguage": "auto"}`, "auto"},
+	} {
+		s := DefaultSettings()
+		if err := json.Unmarshal([]byte(c.json), &s); err != nil {
+			t.Fatal(err)
+		}
+		if got := Normalize(s).TranscribeLanguage; got != c.want {
+			t.Errorf("%s: %q, want %q", c.json, got, c.want)
+		}
+	}
+	svc := newTestService(t)
+	if got := svc.GetState().Call.Transcribe.Language; got != "en" {
+		t.Errorf("new install: %q, want en", got)
+	}
+	if got := svc.SetTranscribeLanguage("es").Call.Transcribe.Language; got != "es" {
+		t.Errorf("after setting es: %q", got)
+	}
+	page := svc.GetSettings()
+	page.TranscribeLanguage = ""
+	if _, err := svc.SetSettings(page); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadSettings().TranscribeLanguage; got != "es" {
+		t.Errorf("kept on disk: %q, want es", got)
+	}
+}

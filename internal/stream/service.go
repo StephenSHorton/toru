@@ -271,7 +271,8 @@ func (s *StreamService) SetSettings(in Settings) (Settings, error) {
 	in.NoiseMode = s.settings.NoiseMode     // voice settings go through SetVoice
 	in.NoiseSuppression = s.settings.NoiseSuppression
 	in.MicDevice, in.SpeakerDevice = s.settings.MicDevice, s.settings.SpeakerDevice
-	in = in.fileOnly(s.settings) // identity, volumes, relay and LAN aren't the page's
+	in.TranscribeLanguage = s.settings.TranscribeLanguage // and SetTranscribeLanguage
+	in = in.fileOnly(s.settings)                          // identity, volumes, relay and LAN aren't the page's
 	next := Normalize(in)
 	prev := s.settings
 	s.settings = next
