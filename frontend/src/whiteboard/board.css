@@ -34,6 +34,16 @@
     }
   }
 
+  /* The hand, over the board while Space is held (whiteboard#60). It sits
+     above the tool and pen surfaces, so its cursor shows whatever tool is on. */
+  [data-slot="board-hand"] {
+    cursor: grab;
+
+    &[data-panning] {
+      cursor: grabbing;
+    }
+  }
+
   [data-slot="board-lines"] {
     position: absolute;
     top: 0;
