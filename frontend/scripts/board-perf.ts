@@ -5,7 +5,7 @@
 // synthetic input only: it never moves the real mouse or takes focus.
 //
 //   bunx vite --host 127.0.0.1 --port 47830          # in another terminal
-//   bun scripts/board-perf.ts --cdp 9339 --board <file.toruboard> [--url http://127.0.0.1:47830] [--runs 3] [--only pan,zoom] [--no-profile] [--theme light|dark] [--cpu 4] [--json out.json]
+//   bun scripts/board-perf.ts --cdp 9339 --board <file.toruboard> [--url http://127.0.0.1:47830] [--runs 3] [--only pan,zoom] [--no-profile] [--theme light|dark] [--cpu 4] [--zoom 0.3] [--json out.json]
 //
 // --cdp is the port of a WebView2 (or Edge) started with
 // --remote-debugging-port. For WebView2, a tiny Wails app with that browser
@@ -45,6 +45,10 @@ const profiling = !process.argv.includes("--no-profile");
 // Slows the page's CPU this many times (DevTools' CPU throttling), to stand
 // in for a slower computer when the one at hand is fast.
 const cpu = Number(arg("cpu", "1"));
+// Zooms to this before each action (Ctrl and the wheel at the window's
+// middle), instead of the board's fit: say 0.3 to pan where the dot grid
+// cross-fades its levels (whiteboard#61).
+const zoomTo = arg("zoom") ? Number(arg("zoom")) : undefined;
 
 // ── CDP ──────────────────────────────────────────────────────────────────
 
@@ -103,6 +107,17 @@ async function load() {
   // The board fits itself to the window once it has a size; let it settle.
   for (let i = 0; i < 50 && !(await evaluate<boolean>(`!!document.querySelector('[data-slot="board-block"]')`)); i++) await sleep(100);
   await sleep(1500);
+  if (zoomTo) {
+    const [w, h] = await evaluate<number[]>("[innerWidth, innerHeight]");
+    const zoomNow = () => evaluate<number>(`new DOMMatrix(getComputedStyle(document.querySelector('[data-slot="board-world"]')).transform).a`);
+    for (let i = 0; i < 400; i++) {
+      const off = Math.log((await zoomNow()) / zoomTo);
+      if (Math.abs(off) < 0.01) break;
+      await send("Input.dispatchMouseEvent", { type: "mouseWheel", x: w / 2, y: h / 2, deltaX: 0, deltaY: Math.max(-40, Math.min(40, off * 60)), modifiers: 2, pointerType: "mouse" });
+      await sleep(20);
+    }
+    await sleep(500);
+  }
 }
 await load();
 

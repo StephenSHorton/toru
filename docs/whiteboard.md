@@ -708,7 +708,8 @@ change to the board: one cause of the typing frames and most of the press
 and the drop.
 
 The dots stay on the board: one every 24 board units from (0, 0), the same
-grid Snap to grid uses (whiteboard#24).
+grid Snap to grid uses (whiteboard#24). Zoomed out, the grid shows every 2nd,
+4th, ... of those dots (whiteboard#61, below).
 
 ### Only the changed block renders on a key or a drop (whiteboard#50)
 
@@ -1392,6 +1393,58 @@ library browsers and the main window use them.
   focus-within, a named group, a stacked variant on an enabled and a
   disabled tile) and finds every computed property of each element and its
   descendants the same before and after.
+
+### The dot grid steps up as you zoom out (whiteboard#61)
+
+Before, the dots were one every 24 board units at every zoom, so zoomed out
+they bunched up: 7 px apart at 30%, 2.4 px at 10%, a grey wash. Now the grid
+works as tldraw, Figma and Miro do (`dotLevel` and `dotBackground` in
+`whiteboard/board.ts`):
+
+- **Levels.** From 100% up every 24-unit dot shows. Zooming out from 100%
+  to 50%, every other dot fades out, leaving every 2nd (48 units); from 50%
+  to 25% every other of those fades, leaving every 4th; and so on. Each
+  level's dots are a subset of the finer ones, so a dot never moves.
+- **Never under 12 px.** The finest dots shown (`fine`) are at least 12 px
+  apart on screen (`dotMinGap`). Between 12 and 24 px they fade in
+  (smoothstep), and every 2nd of them, the coarse grid, shows in full. At 24
+  px every dot is in full, which is exactly what the next level shows with its
+  own fine dots at 0, so stepping from one level to the next changes nothing
+  on screen: no pop.
+- **Same size and colour.** Each dot is 1 px across on screen at every zoom,
+  in the theme's `--board-dot`. While fine dots fade the background is four
+  layers, the coarse grid in full and three layers of the fine dots between
+  its dots at their strength (`color-mix` of `--board-dot`), so no dot is
+  drawn twice. With fine dots in full it is one layer, as before.
+- **Cost.** Background image, size and position are set on the board alone
+  and aren't inherited, as whiteboard#43 left them. The strength is rounded to
+  1/64, so a pan keeps the same image string; only a zoom changes it.
+- The grid doesn't fade out at the farthest zoom (10%): there every 16th dot
+  shows in full, 38.4 px apart, and every 8th between them at about two
+  thirds strength, 19.2 px apart.
+
+**Snap to grid keeps the 24-unit grid.** Every dot on screen is on it, so a
+block snapped to 24 lines up with the dots and with blocks placed at any other
+zoom. Snapping to the dots shown would make a block's place depend on the
+zoom it was dragged at: zoomed out to 10% a drag would jump in 192-unit
+steps, and blocks laid out at 100% would no longer line up with blocks moved
+at 30%. At 10% a 24-unit step is 2.4 px on screen, finer than a pointer moves.
+tldraw keeps a fixed grid for snapping too.
+
+**Checked** by `bun scripts/board-check.ts` (the levels from 400% to 10% in
+0.1% steps: shown dots never under 12 px, every level 24 × 2ⁿ, and no dot's
+strength changes by more than 2% between steps; the layers, positions and
+1 px size), and in WebView2 on DESKTOP-STEPHEN on the Boxes Inc copy:
+screenshots at 100%, 50%, 30%, 15% and 10% in both themes, and a sweep from
+200% to 10% in 1% steps, main against this change. In the sweep the smallest
+gap between clearly visible dots is 17 px on this change and 3 px on main.
+The dots' total ink in a patch of board wobbles by up to about 30% from one
+step to the next just under each level's hand-over (100%, 50%, 25%,
+12.5%); main shows the same wobble at 100%, where it changes nothing, so it
+is how the browser rasterises a dot grid with a tile just under 24 px, not a
+level popping.
+
+PERF_PLACEHOLDER
 
 ## 6. Build, split into cards
 

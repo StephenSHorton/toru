@@ -394,15 +394,66 @@ function contentRect(blocks: BoardBlocks) {
 }
 
 /**
- * The dot grid's background size and position for a viewport, so each dot
- * stays on the same board point as the canvas pans and zooms. board.css draws
- * one dot in the middle of each tile, so tiles start half a spacing early.
+ * The closest two background dots may be on screen, in pixels. Zoomed out
+ * past it, the grid steps up to every 2nd dot (then every 4th, ...), as
+ * tldraw, Figma and Miro do, so the dots never bunch up (whiteboard#61).
+ */
+const dotMinGap = 12
+
+/**
+ * Which dots the grid shows at a zoom: `fine`, the spacing on screen of the
+ * finest dots shown (`dotGrid` times a power of 2, never finer than
+ * `dotGrid`), and `fade`, how strongly those show, 0 to 1. Every 2nd fine
+ * dot, the coarse grid, always shows in full. Fine dots fade in from
+ * `dotMinGap` apart (0) to twice that (1), so one level hands over to the
+ * next with no pop: with `fine` at twice `dotMinGap` every dot shows in full,
+ * which is what the next level shows as its coarse grid, its own fine dots
+ * at 0.
+ */
+function dotLevel(zoom: number) {
+  let fine = dotGrid * zoom
+  while (fine < dotMinGap) fine *= 2
+  const t = Math.min(1, Math.max(0, (fine - dotMinGap) / dotMinGap))
+  return { fine, fade: t * t * (3 - 2 * t) }
+}
+
+/**
+ * One layer of dots, 1px across on screen, at a strength from 0 to 1 of the
+ * theme's dot colour. The strength is rounded to 1/64 so a pan keeps the
+ * same string and the image isn't made again.
+ */
+function dotLayer(fade: number) {
+  if (fade >= 1) return "radial-gradient(circle, var(--board-dot) 1px, transparent 1.5px)"
+  const percent = Math.round(fade * 64) / 0.64
+  return `radial-gradient(circle, color-mix(in srgb, var(--board-dot) ${percent}%, transparent) 1px, transparent 1.5px)`
+}
+
+/**
+ * The dot grid's background for a viewport, so each dot stays on the same
+ * board point as the canvas pans and zooms. Each layer draws one dot in the
+ * middle of each tile, so tiles start half a spacing early. With the fine
+ * dots in full, one layer at the fine spacing; while they fade, the coarse
+ * grid in full and three layers of the fine dots between its dots, so no dot
+ * is drawn twice and every dot stays the same size and colour.
  */
 function dotBackground({ x, y, zoom }: Viewport) {
-  const size = dotGrid * zoom
+  const { fine, fade } = dotLevel(zoom)
+  const px = (v: number) => `${Math.round(v * 1000) / 1000}px`
+  if (fade >= 1) {
+    return {
+      "background-image": dotLayer(1),
+      "background-size": `${px(fine)} ${px(fine)}`,
+      "background-position": `${px(x - fine / 2)} ${px(y - fine / 2)}`,
+    }
+  }
+  const size = fine * 2
+  const x0 = x - fine
+  const y0 = y - fine
+  const between = dotLayer(fade)
   return {
-    "background-size": `${size}px ${size}px`,
-    "background-position": `${x - size / 2}px ${y - size / 2}px`,
+    "background-image": `${dotLayer(1)}, ${between}, ${between}, ${between}`,
+    "background-size": `${px(size)} ${px(size)}`,
+    "background-position": `${px(x0)} ${px(y0)}, ${px(x0 + fine)} ${px(y0)}, ${px(x0)} ${px(y0 + fine)}, ${px(x0 + fine)} ${px(y0 + fine)}`,
   }
 }
 
@@ -1242,8 +1293,9 @@ const board = /* @__PURE__ */ definePrimitive({
         }),
       }),
       // The dot grid (board.css) moves and scales with the canvas: a dot at
-      // every `dotGrid` board units from (0, 0). Background size and
-      // position aren't inherited, so changing them restyles the board alone;
+      // every `dotGrid` board units from (0, 0), stepping up as you zoom out
+      // (dotBackground). Background image, size and position aren't
+      // inherited, so changing them restyles the board alone;
       // a custom property here would restyle every element in it each frame.
       live: live<BoardState, any, {}>((state) => ({
         "data-connecting": state.connecting ? "" : undefined,
@@ -1584,7 +1636,10 @@ export {
   type BoardOptions,
   type BoardRootState,
   contentRect,
+  dotBackground,
   dotGrid,
+  dotLevel,
+  dotMinGap,
   endOf,
   facing,
   handleNames,
