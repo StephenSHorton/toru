@@ -151,6 +151,7 @@ type Engine struct {
 	gpuErr    string // why it didn't download or didn't work
 	gpuFailed bool   // it didn't work this session: run the CPU build
 	device    string // what the running server uses ("" when none runs)
+	warmed    bool   // the running server has finished a request (Warmed)
 
 	// fetchVAD downloads the voice detector for a PC that got the engine
 	// before it was added (nil in tests: never downloads). vadTried: it
@@ -189,6 +190,14 @@ func NewEngine(onChange func()) *Engine {
 // ever downloaded or run), on a PC with no GPU. For tests.
 func NewEngineAt(root string, onChange func()) *Engine {
 	return newEngineAt(root, onChange, func() GPU { return GPU{} })
+}
+
+// NewWarmedEngineAt is NewEngineAt as if its server were up and had
+// transcribed a line already (Warmed). For tests.
+func NewWarmedEngineAt(root string, onChange func()) *Engine {
+	e := NewEngineAt(root, onChange)
+	e.warmed = true
+	return e
 }
 
 // newEngineAt asks probe for this PC's GPU in the background (it runs a
@@ -374,22 +383,70 @@ func (e *Engine) warmGPU() {
 	defer e.srvMu.Unlock()
 	was := e.cmd != nil
 	e.stopLocked()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), warmWithin)
 	defer cancel()
 	e.mu.Lock()
 	lang := e.lang
 	e.mu.Unlock()
-	if err := e.startLocked(ctx, lang); err != nil {
-		return
-	}
-	// With the voice detector on, silence would skip the model (and so the
-	// compile): this one request runs without it.
-	if _, err := e.inferLocked(ctx, make([]int16, SampleRate), false, lang); err != nil {
+	if err := e.warmLocked(ctx, lang); err != nil {
 		logf("whisper GPU warm-up: %v", err)
 	}
 	if !was {
 		e.stopLocked()
 	}
+}
+
+// warmWithin is how long a warm-up may take: the GPU build's first run on
+// a PC with an empty CUDA compile cache compiles whisper's GPU code first.
+const warmWithin = 2 * time.Minute
+
+// Warm starts the server (in lang) if it isn't running and, unless it has
+// already transcribed something, transcribes a second of silence with the
+// voice detector off. A call turning transcription on calls it before
+// anyone speaks, so the first run's slow start (on the GPU build with an
+// empty CUDA compile cache, half a minute or more) is not spent while
+// speech queues up behind it. It returns once the server is warm; until
+// then Warmed reports false.
+func (e *Engine) Warm(lang string) {
+	lang = NormalizeLanguage(lang)
+	if !e.Ready() {
+		return
+	}
+	e.srvMu.Lock()
+	defer e.srvMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), warmWithin)
+	defer cancel()
+	if err := e.warmLocked(ctx, lang); err != nil {
+		logf("whisper warm-up: %v", err)
+	}
+}
+
+// warmLocked starts the server and runs one silent request with the voice
+// detector off (with it on, silence would skip the model, and so the
+// compile), unless the running server has transcribed already.
+func (e *Engine) warmLocked(ctx context.Context, lang string) error {
+	if err := e.startLocked(ctx, lang); err != nil {
+		return err
+	}
+	if e.Warmed() {
+		return nil
+	}
+	start := time.Now()
+	if _, err := e.inferLocked(ctx, make([]int16, SampleRate), false, lang); err != nil {
+		return err
+	}
+	logf("whisper warm on the %s in %v", e.deviceNow(), time.Since(start).Round(time.Millisecond))
+	return nil
+}
+
+// Warmed reports whether the running server has finished a request, so
+// the next one runs at full speed. It is false while no server runs, and
+// while the first request after a start is still running (on a cold GPU
+// build that one can take half a minute or more).
+func (e *Engine) Warmed() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.warmed
 }
 
 func (e *Engine) fetchAll(ctx context.Context) error {
@@ -844,7 +901,7 @@ func (e *Engine) stopLocked() {
 
 func (e *Engine) setRunning(on bool, device string) {
 	e.mu.Lock()
-	e.running, e.device = on, device
+	e.running, e.device, e.warmed = on, device, false
 	e.mu.Unlock()
 }
 
@@ -857,7 +914,9 @@ func freePort() (int, error) {
 	return ln.Addr().(*net.TCPAddr).Port, nil
 }
 
-var inferClient = &http.Client{Timeout: 90 * time.Second}
+// inferClient's limit is the warm-up's: a cold GPU build's first request
+// compiles first. Each call's own context sets its real limit.
+var inferClient = &http.Client{Timeout: warmWithin}
 
 // inferLocked transcribes pcm; vad false turns the voice detector off for
 // this request only (whisper-server copies its settings per request), and
@@ -907,6 +966,13 @@ func (e *Engine) inferLocked(ctx context.Context, pcm []int16, vad bool, lang st
 	}
 	if out.Error != "" {
 		return "", errors.New("whisper: " + out.Error)
+	}
+	if !vad || strings.TrimSpace(out.Text) != "" {
+		// The model ran (with the detector on and no speech heard it
+		// doesn't, so a cold GPU build would still be cold).
+		e.mu.Lock()
+		e.warmed = true
+		e.mu.Unlock()
 	}
 	return out.Text, nil
 }

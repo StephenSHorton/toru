@@ -26,7 +26,15 @@ import (
 // newTestService is a StreamService on a throwaway %AppData%.
 func newTestService(t *testing.T) *StreamService {
 	t.Helper()
-	t.Setenv("APPDATA", t.TempDir())
+	// Settings live in os.UserConfigDir: APPDATA on Windows, under HOME on
+	// macOS and XDG_CONFIG_HOME on Linux. All point at a fresh folder, so
+	// a test never reads this computer's real stream.json.
+	dir := t.TempDir()
+	t.Setenv("APPDATA", dir)
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	if runtime.GOOS == "darwin" {
+		t.Setenv("HOME", dir)
+	}
 	return NewService()
 }
 
