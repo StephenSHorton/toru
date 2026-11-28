@@ -172,8 +172,12 @@ func (s *mcpServer) forward(name string) mcp.ToolHandler {
 
 // toolResult turns a command's JSON result into MCP content: an image
 // result becomes image content (plus the rest of the result as text),
-// anything else is its JSON as text.
+// a text result (a JSON string, like the transcript commands' compact form)
+// becomes that text unquoted, and anything else is its JSON as text.
 func toolResult(raw json.RawMessage) *mcp.CallToolResult {
+	if text, ok := textResult(raw); ok {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}
+	}
 	if img, ok := parseImage(raw); ok {
 		content := []mcp.Content{&mcp.ImageContent{MIMEType: img.MIME, Data: img.Data}}
 		if len(img.Rest) > 0 {
@@ -183,6 +187,19 @@ func toolResult(raw json.RawMessage) *mcp.CallToolResult {
 		return &mcp.CallToolResult{Content: content}
 	}
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}}}
+}
+
+// textResult is raw's text when the result is a JSON string.
+func textResult(raw json.RawMessage) (string, bool) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '"' {
+		return "", false
+	}
+	var s string
+	if json.Unmarshal(raw, &s) != nil {
+		return "", false
+	}
+	return s, true
 }
 
 func errorResult(msg string) *mcp.CallToolResult {

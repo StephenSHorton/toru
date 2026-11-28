@@ -92,6 +92,12 @@ func RunCtl(ctx context.Context, args []string, env Env) int {
 		sayln(env.Stderr, "toru ctl:", err)
 		return exitCommand
 	}
+	if raw, ok := out.(json.RawMessage); ok {
+		if text, ok := textResult(raw); ok {
+			say(env.Stdout, text) // a text result prints as text
+			return exitOK
+		}
+	}
 	enc := json.NewEncoder(env.Stdout)
 	enc.SetEscapeHTML(false) // keep "Settings > General" readable
 	enc.SetIndent("", "  ")
