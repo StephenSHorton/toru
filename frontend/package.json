@@ -27,6 +27,8 @@
     "test:frost": "bun scripts/frost-check.ts",
     "test:group-selectors": "bun scripts/group-selectors-check.ts",
     "test:board": "bun scripts/board-check.ts",
+    "test:wheel-zoom": "bun scripts/wheel-zoom-check.ts",
+    "test:wheel-together": "bun scripts/wheel-together-check.ts",
     "test:pan": "bun scripts/pan-check.ts",
     "test:pan-live": "bun scripts/pan-live.ts",
     "test:ink": "bun scripts/ink-check.ts --check",

@@ -11,7 +11,8 @@
 // createMove moves, a port on every side of a block, lines named for the
 // agent bridge, zoom keys on the surface itself, and the agent actions below.
 //
-// Behaviors: createViewport (pan, wheel and pinch zoom, zoom keys, fit),
+// Behaviors: createViewport (pan, pinch zoom, zoom keys, fit), the wheel's
+// smooth zoom toward the cursor (wheel-zoom.ts),
 // createSelection and createRovingFocus (click, Space, arrows), createLasso
 // (Shift and drag on empty space), createMove (drag, Alt with arrows),
 // createResize (handles, Ctrl with arrows) and createConnect (drag from a
@@ -43,6 +44,7 @@ import {
   type Viewport,
 } from "@ui-sdk/core"
 import { edgePath, type EdgeSide } from "./edge-path"
+import { createWheelZoom } from "./wheel-zoom"
 import type { InkStroke } from "./ink"
 import { layout, type LayoutKind, type LayoutOptions } from "./layout"
 
@@ -698,6 +700,55 @@ const board = /* @__PURE__ */ definePrimitive({
       minZoom: () => 0.1,
       maxZoom: () => 4,
     })
+    // The wheel zooms toward the cursor and glides (wheel-zoom.ts), in place
+    // of UI SDK's viewport.wheel, which pans unless Ctrl is held.
+    const wheelZoom = createWheelZoom({
+      viewport,
+      surface: () => context.element("root"),
+      minZoom: () => 0.1,
+      maxZoom: () => 4,
+    })
+    context.onDestroy(wheelZoom.stop)
+
+    // A mouse or pen drag that pans: each move pans by how far the pointer
+    // moved since the last one, and keeps the zoom as it is now. UI SDK's
+    // viewport.pointerdown pans from the viewport at the press, zoom and all,
+    // so the wheel zooming during a drag snapped back on the next move
+    // (whiteboard#62). Touch keeps UI SDK's, for its two-finger pinch.
+    let stopDrag: (() => void) | undefined
+    context.onDestroy(() => stopDrag?.())
+    const dragPan = (event: PointerEvent) => {
+      const surface = context.element("root")
+      if (!surface || event.pointerType === "touch") {
+        viewport.pointerdown(event)
+        return
+      }
+      event.preventDefault()
+      stopDrag?.()
+      try {
+        surface.setPointerCapture(event.pointerId)
+      } catch {}
+      let last = { x: event.clientX, y: event.clientY }
+      const move = (e: PointerEvent) => {
+        if (e.pointerId !== event.pointerId) return
+        const dx = e.clientX - last.x
+        const dy = e.clientY - last.y
+        last = { x: e.clientX, y: e.clientY }
+        if (dx || dy) viewport.panBy(dx, dy, { reason: "drag", event: e })
+      }
+      const up = (e: PointerEvent) => {
+        if (e.pointerId === event.pointerId) stopDrag?.()
+      }
+      surface.addEventListener("pointermove", move)
+      surface.addEventListener("pointerup", up)
+      surface.addEventListener("pointercancel", up)
+      stopDrag = () => {
+        surface.removeEventListener("pointermove", move)
+        surface.removeEventListener("pointerup", up)
+        surface.removeEventListener("pointercancel", up)
+        stopDrag = undefined
+      }
+    }
     const roving = createRovingFocus<BoardState, { value: string }>(context, {
       slot: "block",
       key: "focused",
@@ -930,6 +981,7 @@ const board = /* @__PURE__ */ definePrimitive({
 
     const api = {
       viewport,
+      wheelZoom,
       roving,
       selection,
       move,
@@ -1362,7 +1414,7 @@ const board = /* @__PURE__ */ definePrimitive({
           view.addEventListener("pointercancel", end, true)
           store.set({ panning: true })
         }
-        viewport.pointerdown(event)
+        dragPan(event)
       },
       /** The block with keyboard focus, if any. */
       focusedBlock() {
@@ -1443,7 +1495,7 @@ const board = /* @__PURE__ */ definePrimitive({
           view.addEventListener("pointercancel", end, true)
           store.set({ panning: true })
         }
-        viewport.pointerdown(event)
+        dragPan(event)
       },
     }
     return api
@@ -1479,7 +1531,7 @@ const board = /* @__PURE__ */ definePrimitive({
         style: css(dotBackground(state.viewport)),
       })),
       on: {
-        wheel: (event, { api }) => api.viewport.wheel(event),
+        wheel: (event, { api }) => api.wheelZoom.wheel(event),
         pointerdown: (event, { el, api }) =>
           el && api.rootPointerdown(event, el),
         keydown: (event, { el, api }) => el && api.rootKeydown(event, el),

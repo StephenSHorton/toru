@@ -12,8 +12,11 @@
 // argument, WS_EX_NOACTIVATE and IgnoreMouseEvents keeps it out of the way.
 // Without --board the sample board opens.
 //
-// The actions: idle (no input, the noise floor), pan (drag empty space), scroll (the wheel, which pans), zoom
-// (Ctrl and the wheel), drag (a block, then drop it; each run a block not
+// The actions: idle (no input, the noise floor), pan (drag empty space), scroll (Shift and the wheel, which
+// pans sideways), zoom (the plain wheel, a notch every 40 ms, which zooms and
+// glides), spin (fast spins of eight notches 12 ms apart), fine (a
+// high-resolution wheel's 5 px steps every 8 ms), pinch (Ctrl and small wheel
+// steps, as a touchpad pinch arrives; Ctrl and a mouse wheel zoom the same way), drag (a block, then drop it; each run a block not
 // moved yet, so on an agent-made block the drop is its first change, which
 // changes its "last changed by"; the first run is also the page's first
 // drop), select (click one block after another) and
@@ -220,26 +223,56 @@ async function dragFrom(at: Point, size: number, drop = false) {
   await mouse("mouseReleased", x, y, { clickCount: 1 });
 }
 
+// One wheel event at a point: deltaY in pixels (100 a notch on Windows),
+// modifiers 2 for Ctrl and 8 for Shift.
+const wheelAt = (at: Point, deltaY: number, modifiers = 0, deltaX = 0) =>
+  send("Input.dispatchMouseEvent", { type: "mouseWheel", x: at.x, y: at.y, deltaX, deltaY, modifiers, pointerType: "mouse" });
+
+// The plain wheel, a notch every 40 ms (a person rolling it steadily), six in
+// then six out, so the zoom glides between notches and comes back.
 async function wheelZoom(at: Point) {
   const t0 = performance.now();
-  let i = 0;
-  while (performance.now() - t0 < DURATION) {
-    // In for a while, then out, like a person rolling the wheel with Ctrl
-    // held (the wheel alone pans).
-    const dir = Math.floor(i / 25) % 2 ? 1 : -1;
-    await send("Input.dispatchMouseEvent", { type: "mouseWheel", x: at.x, y: at.y, deltaX: 0, deltaY: dir * 40, modifiers: 2, pointerType: "mouse" });
-    i++;
-    await sleep(6);
+  for (let i = 0; performance.now() - t0 < DURATION; i++) {
+    await wheelAt(at, Math.floor(i / 6) % 2 ? 100 : -100);
+    await sleep(40);
   }
 }
 
+// Fast spins: eight notches 12 ms apart, a rest, then eight back.
+async function wheelSpin(at: Point) {
+  const t0 = performance.now();
+  for (let i = 0; performance.now() - t0 < DURATION; i++) {
+    for (let n = 0; n < 8; n++) {
+      await wheelAt(at, i % 2 ? 100 : -100);
+      await sleep(12);
+    }
+    await sleep(250);
+  }
+}
+
+// A high-resolution wheel: 5 px every 8 ms, 60 in then 60 out.
+async function wheelFine(at: Point) {
+  const t0 = performance.now();
+  for (let i = 0; performance.now() - t0 < DURATION; i++) {
+    await wheelAt(at, Math.floor(i / 60) % 2 ? 5 : -5);
+    await sleep(8);
+  }
+}
+
+// Ctrl and small steps, as a touchpad pinch reaches the page.
+async function wheelPinch(at: Point) {
+  const t0 = performance.now();
+  for (let i = 0; performance.now() - t0 < DURATION; i++) {
+    await wheelAt(at, Math.floor(i / 40) % 2 ? 4 : -4, 2);
+    await sleep(8);
+  }
+}
+
+// Shift and the wheel, which pans sideways.
 async function wheelPan(at: Point) {
   const t0 = performance.now();
-  let i = 0;
-  while (performance.now() - t0 < DURATION) {
-    const dir = Math.floor(i / 40) % 2 ? 1 : -1;
-    await send("Input.dispatchMouseEvent", { type: "mouseWheel", x: at.x, y: at.y, deltaX: 0, deltaY: dir * 20, pointerType: "mouse" });
-    i++;
+  for (let i = 0; performance.now() - t0 < DURATION; i++) {
+    await wheelAt(at, Math.floor(i / 40) % 2 ? 20 : -20, 8);
     await sleep(4);
   }
 }
@@ -301,6 +334,9 @@ const actions: Record<string, (spots: Spots, run: number) => Promise<void>> = {
   pan: (s) => dragFrom(spot(s, "empty"), 260),
   scroll: (s) => wheelPan(spot(s, "empty")),
   zoom: (s) => wheelZoom(spot(s, "empty")),
+  spin: (s) => wheelSpin(spot(s, "empty")),
+  fine: (s) => wheelFine(spot(s, "empty")),
+  pinch: (s) => wheelPinch(spot(s, "empty")),
   // Each run a block not moved yet: on an agent's block, the drop is its first change.
   drag: (s, run) => dragFrom(spot(s, "block", run), 180, true),
   select: selectBlocks,
