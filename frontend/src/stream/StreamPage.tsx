@@ -777,7 +777,8 @@ function CallTile({
   onWatch: (id: string) => void;
   onVolume: (id: string, pct: number) => void;
 }) {
-  const connecting = !tile.self && canWatch && tile.link !== "" && tile.link !== "connected";
+  // No link at all counts too: the other side may not have started one yet.
+  const connecting = !tile.self && canWatch && tile.link !== "connected";
   // Volume is per person, for us only; it applies while we're in the call.
   const hasVolume = !tile.self && canWatch;
   const [volumeOpen, setVolumeOpen] = useState(false);

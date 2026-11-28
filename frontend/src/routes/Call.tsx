@@ -47,6 +47,13 @@ const SAMPLE_RATE = 48_000; // DeepFilterNet3's rate; also what Opus runs at
 const SPEAKING_LEVEL = 0.015; // RMS
 const SPEAKING_HOLD_MS = 350;
 const CONNECT_TIMEOUT_MS = 12_000;
+// The waiting side says hello at most this often per person. It used to say
+// it on every state change, and each hello made the offering side start
+// over, so a chatty room never let an offer finish gathering.
+const HELLO_EVERY_MS = 3_000;
+// A hello only restarts an offer older than this: a younger one may still be
+// gathering or on its way, and the hello likely crossed it.
+const REOFFER_AFTER_MS = 6_000;
 
 interface CallSignal {
   from: string;
@@ -66,6 +73,7 @@ interface Peer {
   boost?: MediaStreamAudioSourceNode;
   gain?: GainNode;
   timer?: number;
+  started: number; // performance.now() when this connection was made
 }
 
 // Denoiser is the DeepFilterNet3 node and the track it feeds. It is built
@@ -198,6 +206,12 @@ function chime(ctx: AudioContext, up: boolean) {
 class CallEngine {
   self = "";
   peers = new Map<string, Peer>();
+  // offering: ids with an offer between start and newPeer (waiting on the
+  // ICE servers), so a second offer can't start beside it.
+  offering = new Set<string>();
+  // want: who is in the call besides us, as of the last apply.
+  want = new Set<string>();
+  lastHello = new Map<string, number>();
   ctx = new AudioContext({ latencyHint: "interactive", sampleRate: SAMPLE_RATE });
   workletReady: Promise<void>;
   mic: MediaStream | null = null;
@@ -245,8 +259,21 @@ class CallEngine {
     return node;
   }
 
+  // greet says hello to everyone we wait on for an offer (they have the
+  // lower id) and have no connection with yet, at most every HELLO_EVERY_MS.
+  greet() {
+    const now = performance.now();
+    for (const id of this.want) {
+      if (this.self < id || this.peers.has(id)) continue;
+      if (now - (this.lastHello.get(id) ?? -Infinity) < HELLO_EVERY_MS) continue;
+      this.lastHello.set(id, now);
+      void StreamService.CallSend(id, "hello", "").catch(() => {});
+    }
+  }
+
   report() {
     if (this.closed) return;
+    this.greet();
     const now = performance.now();
     const speaking: string[] = [];
     this.lastSpeak.forEach((t, id) => {
@@ -322,18 +349,18 @@ class CallEngine {
     void this.setTranscribing(!!call.transcribe?.mine && !call.muted);
 
     const want = new Set((st.room?.members ?? []).filter((m) => m.inCall).map((m) => m.id));
+    this.want = want;
     for (const id of [...this.peers.keys()]) {
       if (!want.has(id)) {
         this.drop(id);
         chime(this.ctx, false);
       }
     }
+    for (const id of this.lastHello.keys()) if (!want.has(id)) this.lastHello.delete(id);
     for (const id of want) {
-      if (!this.peers.has(id)) {
-        if (this.self < id) void this.offer(id);
-        else void StreamService.CallSend(id, "hello", "").catch(() => {});
-      }
+      if (this.self < id && !this.peers.has(id)) void this.offer(id);
     }
+    this.greet();
   }
 
   // setTranscribing starts or stops sending our own speech to be
@@ -480,7 +507,7 @@ class CallEngine {
     audio.autoplay = true;
     this.setSink(audio);
     document.body.appendChild(audio);
-    const peer: Peer = { id, pc, initiator, audio };
+    const peer: Peer = { id, pc, initiator, audio, started: performance.now() };
     this.applyVolume(peer);
     if (this.send && this.mic) pc.addTrack(this.send, this.mic);
     else pc.addTransceiver("audio", { direction: "sendrecv" });
@@ -532,9 +559,16 @@ class CallEngine {
   }
 
   async offer(id: string) {
-    const ice = await iceServers();
-    if (this.closed) return;
-    const peer = this.newPeer(id, true, ice);
+    if (this.offering.has(id)) return;
+    this.offering.add(id);
+    let peer: Peer;
+    try {
+      const ice = await iceServers();
+      if (this.closed) return;
+      peer = this.newPeer(id, true, ice);
+    } finally {
+      this.offering.delete(id);
+    }
     const pc = peer.pc;
     await pc.setLocalDescription(await pc.createOffer());
     await waitForIce(pc, 2500);
@@ -546,9 +580,14 @@ class CallEngine {
     if (this.closed) return;
     switch (sig.kind) {
       case "hello": {
-        // They're waiting for us to start; (re)offer unless already connected.
+        // They're waiting for us to start. Offer if we haven't, or if our
+        // offer is old and still not connected (it got lost). A younger one
+        // is left alone: the hello was likely sent before it arrived, and
+        // starting over here is what kept calls stuck on "Connecting…".
+        if (this.self >= sig.from || this.offering.has(sig.from)) break;
         const p = this.peers.get(sig.from);
-        if (this.self < sig.from && (!p || p.pc.connectionState !== "connected")) void this.offer(sig.from);
+        const stale = p && p.pc.connectionState !== "connected" && performance.now() - p.started > REOFFER_AFTER_MS;
+        if (!p || stale) void this.offer(sig.from);
         break;
       }
       case "offer": {
