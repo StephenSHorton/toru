@@ -16,9 +16,10 @@ import {
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Select } from "@/components/ui/select";
 import { Card, CardHead } from "@/clicker/cardParts";
 import { StreamService, TranscriptService } from "@/lib/api";
-import type { SpeechEngineStatus, StreamState, TranscriptEntry, TranscriptEntryLine, TranscriptLine, TranscriptMeta } from "@/lib/api";
+import type { SpeechEngineStatus, SpeechLanguage, StreamState, TranscriptEntry, TranscriptEntryLine, TranscriptLine, TranscriptMeta } from "@/lib/api";
 import { errText } from "@/transfer/useTransfer";
 import { cn } from "@/lib/utils";
 
@@ -139,6 +140,13 @@ export function TranscribeBar({ state, onState }: { state: StreamState; onState:
         />
       ) : null}
 
+      {tx.on && tx.language === "auto" ? (
+        <p className="text-xs text-amber-400" data-testid="transcribe-auto-note">
+          Your language is set to Auto: each line's language is guessed, and short lines can come out in the wrong
+          language. Pick yours next to Stop transcribing to fix it.
+        </p>
+      ) : null}
+
       {tx.on && engine.phase === "ready" && engine.gpu ? (
         <GpuNote engine={engine} busy={busy} onDownload={() => void run(() => StreamService.DownloadSpeechGPU())} />
       ) : null}
@@ -194,6 +202,66 @@ export function TranscribeButton({ state, onState, onError }: {
       {on ? <CaptionsOff /> : <Captions />}
       {on ? "Stop transcribing" : "Transcribe"}
     </Button>
+  );
+}
+
+// The speech model's languages (English, Auto, then the rest by name),
+// asked of Go once.
+let languages: Promise<SpeechLanguage[]> | null = null;
+function speechLanguages(): Promise<SpeechLanguage[]> {
+  languages ??= StreamService.SpeechLanguages().catch(() => {
+    languages = null;
+    return [];
+  });
+  return languages;
+}
+
+// TranscribeLanguage sits next to the Transcribe switch: the language this
+// person's own speech is transcribed in, kept on this PC. Each person picks
+// their own; Auto lets whisper guess every line, which goes wrong on short
+// ones.
+export function TranscribeLanguage({ state, onState, onError }: {
+  state: StreamState;
+  onState: (s: StreamState) => void;
+  onError: (e: string) => void;
+}) {
+  const lang = state.call.transcribe.language || "en";
+  const [list, setList] = useState<SpeechLanguage[]>([]);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    void speechLanguages().then((l) => alive && setList(l));
+    return () => {
+      alive = false;
+    };
+  }, []);
+  const options = list.length > 0 ? list : [{ code: lang, name: lang === "en" ? "English" : lang }];
+  const change = async (code: string) => {
+    setBusy(true);
+    try {
+      onState(await StreamService.SetTranscribeLanguage(code));
+    } catch (e) {
+      onError(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <label
+      className="flex items-center gap-1.5 text-xs text-muted-foreground"
+      title="The language your own speech is transcribed in. Everyone in the call picks their own."
+    >
+      Language
+      <Select
+        value={lang}
+        options={options.map((l) => ({ value: l.code, label: l.name }))}
+        onChange={(code) => void change(code)}
+        disabled={busy}
+        boxClassName={lang === "auto" ? "w-64" : "w-36"}
+        data-testid="transcribe-language"
+        aria-label="Transcription language for your speech"
+      />
+    </label>
   );
 }
 

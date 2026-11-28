@@ -4,6 +4,7 @@
 export {
     EngineStatus,
     Entry,
+    Language,
     Line,
     Meta
 } from "./models.js";

@@ -256,7 +256,11 @@ the people in the call's choice); everyone in the call then sees a
 Transcribing notice and a toast, and each person's Toru transcribes its own
 mic on that PC (whisper.cpp, downloaded on first use; on a PC with an NVIDIA
 GPU the call page offers whisper's GPU build, so it costs the CPU far less) and sends only the text
-to the room. Every Toru in the call saves all the lines as one transcript per
+to the room. Each person picks the language their own speech is transcribed
+in (Language, next to the Transcribe switch; kept in `stream.json` as
+`transcribeLanguage`, English by default). Whisper is started in it on both
+builds. Auto makes whisper guess each line, which gets one- and two-word
+lines wrong. Every Toru in the call saves all the lines as one transcript per
 call in `%APPDATA%	oru	ranscripts`. Agents read them:
 
 - `transcript.list`: every transcript, newest first (id, title, start and
@@ -291,6 +295,10 @@ beside the installed one (its own single-instance lock and agent pipe;
 microphone: `--use-fake-device-for-media-stream
 --use-fake-ui-for-media-stream --use-file-for-fake-audio-capture=x.wav`.
 Always add `--mute-audio` so a test call makes no sound.
+`scripts/transcribe-language-check.mjs` does all of this for transcription: it
+feeds a WAV of spoken lines to such a copy (a `dev` build, so it never
+updates), turns transcription on, and reports each line and the
+`whisper-server` command line.
 
 ## Work split (cards under #1)
 

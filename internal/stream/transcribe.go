@@ -76,6 +76,7 @@ type TranscribeState struct {
 	Transcript string                  `json:"transcript"` // the id this call's lines are saved under, "" before any
 	Engine     transcript.EngineStatus `json:"engine"`     // this PC's speech model
 	Mine       bool                    `json:"mine"`       // our own speech is being transcribed now
+	Language   string                  `json:"language"`   // what our own speech is transcribed in (Settings.TranscribeLanguage)
 }
 
 // TranscriptEntry is one new entry of the call's transcript.
@@ -150,6 +151,29 @@ func (s *StreamService) SetTranscribe(on bool) (State, error) {
 	_ = s.send("", msgTx, b)
 	s.announce()
 	return s.GetState(), nil
+}
+
+// SetTranscribeLanguage sets the language this person's own speech is
+// transcribed in (a whisper code, or "auto" to guess each line), kept in
+// this PC's call settings. It applies from the next line on.
+func (s *StreamService) SetTranscribeLanguage(lang string) State {
+	s.mu.Lock()
+	next := s.settings
+	next.TranscribeLanguage = lang
+	s.settings = Normalize(next)
+	settings := s.settings
+	s.mu.Unlock()
+	if err := saveSettings(settings); err != nil {
+		logf("save settings: %v", err)
+	}
+	s.emitState()
+	return s.GetState()
+}
+
+// SpeechLanguages is what the Language setting offers: English, Auto, then
+// the speech model's other languages by name.
+func (s *StreamService) SpeechLanguages() []transcript.Language {
+	return transcript.Languages()
 }
 
 // DownloadSpeechModel downloads this PC's speech model (whisper), so its
@@ -369,14 +393,14 @@ func (s *StreamService) transcribeLoop(q chan segment) {
 
 func (s *StreamService) transcribeOne(seg segment) {
 	s.mu.Lock()
-	engine, store, name, self := s.tx.engine, s.tx.store, s.nameLocked(), s.self
+	engine, store, name, self, lang := s.tx.engine, s.tx.store, s.nameLocked(), s.self, s.settings.TranscribeLanguage
 	s.mu.Unlock()
 	if engine == nil || store == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	text, err := engine.Transcribe(ctx, seg.pcm)
+	text, err := engine.Transcribe(ctx, seg.pcm, lang)
 	if err != nil {
 		logf("transcribe: %v", err)
 		return
@@ -477,7 +501,7 @@ func clipID(id string) string {
 
 // transcribeStateLocked builds TranscribeState; s.mu held.
 func (s *StreamService) transcribeStateLocked() TranscribeState {
-	st := TranscribeState{On: s.inCall && s.tx.cur.On, By: s.tx.cur.By, Since: s.tx.cur.Rev}
+	st := TranscribeState{On: s.inCall && s.tx.cur.On, By: s.tx.cur.By, Since: s.tx.cur.Rev, Language: s.settings.TranscribeLanguage}
 	if s.tx.engine != nil {
 		st.Engine = s.tx.engine.Status()
 	} else {

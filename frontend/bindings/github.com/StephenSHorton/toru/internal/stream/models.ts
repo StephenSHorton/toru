@@ -950,6 +950,13 @@ export class Settings {
     "noiseSuppression": boolean;
 
     /**
+     * TranscribeLanguage is the language this person's own speech is
+     * transcribed in (a whisper code; transcript.LanguageAuto guesses each
+     * line). Only this PC's mic uses it: everyone sets their own.
+     */
+    "transcribeLanguage": string;
+
+    /**
      * InstallID is this install's room peer id: 16 random bytes in hex, made
      * on first run and kept, so other members (their call volumes, LAN pins)
      * know us across restarts. Never set from the page.
@@ -1042,6 +1049,9 @@ export class Settings {
         if (!("noiseSuppression" in $$source)) {
             this["noiseSuppression"] = false;
         }
+        if (!("transcribeLanguage" in $$source)) {
+            this["transcribeLanguage"] = "";
+        }
         if (!("installId" in $$source)) {
             this["installId"] = "";
         }
@@ -1074,14 +1084,14 @@ export class Settings {
      * Creates a new Settings instance from a string or object.
      */
     static createFrom($$source: any = {}): Settings {
-        const $$createField20_0 = $$createType4;
-        const $$createField21_0 = $$createType0;
+        const $$createField21_0 = $$createType4;
+        const $$createField22_0 = $$createType0;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("peerVolumes" in $$parsedSource) {
-            $$parsedSource["peerVolumes"] = $$createField20_0($$parsedSource["peerVolumes"]);
+            $$parsedSource["peerVolumes"] = $$createField21_0($$parsedSource["peerVolumes"]);
         }
         if ("turnUrls" in $$parsedSource) {
-            $$parsedSource["turnUrls"] = $$createField21_0($$parsedSource["turnUrls"]);
+            $$parsedSource["turnUrls"] = $$createField22_0($$parsedSource["turnUrls"]);
         }
         return new Settings($$parsedSource as Partial<Settings>);
     }
@@ -1190,6 +1200,11 @@ export class TranscribeState {
      */
     "mine": boolean;
 
+    /**
+     * what our own speech is transcribed in (Settings.TranscribeLanguage)
+     */
+    "language": string;
+
     /** Creates a new TranscribeState instance. */
     constructor($$source: Partial<TranscribeState> = {}) {
         if (!("on" in $$source)) {
@@ -1209,6 +1224,9 @@ export class TranscribeState {
         }
         if (!("mine" in $$source)) {
             this["mine"] = false;
+        }
+        if (!("language" in $$source)) {
+            this["language"] = "";
         }
 
         Object.assign(this, $$source);

@@ -92,7 +92,7 @@ func TestWhisperCPUUse(t *testing.T) {
 		e.mu.Lock()
 		e.gpuFailed = !onGPU // false: the CPU build, as on a PC without a GPU
 		e.mu.Unlock()
-		if _, err := e.Transcribe(context.Background(), pcm); err != nil { // start it, load the model
+		if _, err := e.Transcribe(context.Background(), pcm, ""); err != nil { // start it, load the model
 			t.Fatal(err)
 		}
 		device := e.Status().Device
@@ -108,7 +108,7 @@ func TestWhisperCPUUse(t *testing.T) {
 		var text string
 		for i := 0; i < rounds; i++ {
 			at := time.Now()
-			text, err = e.Transcribe(context.Background(), pcm)
+			text, err = e.Transcribe(context.Background(), pcm, "")
 			if err != nil {
 				t.Fatal(err)
 			}

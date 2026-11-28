@@ -158,10 +158,15 @@ type Engine struct {
 	fetchVAD func(ctx context.Context) error
 	vadTried bool
 
-	srvMu sync.Mutex // one transcription (and one server start) at a time
-	cmd   *exec.Cmd
-	port  int
-	exit  chan struct{}
+	// lang is the language last asked for (DefaultLanguage until then):
+	// the GPU warm-up starts in it and Status shows it.
+	lang string
+
+	srvMu   sync.Mutex // one transcription (and one server start) at a time
+	cmd     *exec.Cmd
+	port    int
+	exit    chan struct{}
+	srvLang string // the language the running server was started in
 }
 
 // NewEngine returns the engine rooted at %LOCALAPPDATA%\toru\whisper.
@@ -189,7 +194,7 @@ func NewEngineAt(root string, onChange func()) *Engine {
 // newEngineAt asks probe for this PC's GPU in the background (it runs a
 // program), and says so through onChange when it answers.
 func newEngineAt(root string, onChange func(), probe func() GPU) *Engine {
-	e := &Engine{root: root, onChange: onChange, probe: probe, gpuKnown: make(chan struct{})}
+	e := &Engine{root: root, onChange: onChange, probe: probe, gpuKnown: make(chan struct{}), lang: DefaultLanguage}
 	e.phase = e.diskPhase()
 	if root == "" {
 		close(e.gpuKnown)
@@ -257,7 +262,7 @@ func threads() int {
 func (e *Engine) Status() EngineStatus {
 	e.mu.Lock()
 	st := EngineStatus{Phase: e.phase, Done: e.done, Total: DownloadBytes, Error: e.errText,
-		Model: "whisper base (multilingual)", Threads: threads(), Language: "auto", Running: e.running,
+		Model: "whisper base (multilingual)", Threads: threads(), Language: e.lang, Running: e.running,
 		GPU: e.gpu.Name, GPUFetching: e.gpuFetch, GPUDone: e.gpuDone, GPUTotal: GPUDownloadBytes,
 		GPUError: e.gpuErr, GPUFailed: e.gpuFailed, Device: e.device}
 	if e.root != "" && e.gpu.Name != "" {
@@ -371,12 +376,15 @@ func (e *Engine) warmGPU() {
 	e.stopLocked()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	if err := e.startLocked(ctx); err != nil {
+	e.mu.Lock()
+	lang := e.lang
+	e.mu.Unlock()
+	if err := e.startLocked(ctx, lang); err != nil {
 		return
 	}
 	// With the voice detector on, silence would skip the model (and so the
 	// compile): this one request runs without it.
-	if _, err := e.inferLocked(ctx, make([]int16, SampleRate), false); err != nil {
+	if _, err := e.inferLocked(ctx, make([]int16, SampleRate), false, lang); err != nil {
 		logf("whisper GPU warm-up: %v", err)
 	}
 	if !was {
@@ -592,18 +600,24 @@ func (p *progressWriter) Write(b []byte) (int, error) {
 
 // --- the server ---------------------------------------------------------------
 
-// Transcribe turns 16 kHz mono samples into text. It starts the server on
-// first use. Calls run one at a time.
-func (e *Engine) Transcribe(ctx context.Context, pcm []int16) (string, error) {
+// Transcribe turns 16 kHz mono samples into text in lang (a whisper
+// language code, or LanguageAuto to let whisper guess this line's; anything
+// else is DefaultLanguage). It starts the server on first use, in that
+// language. Calls run one at a time.
+func (e *Engine) Transcribe(ctx context.Context, pcm []int16, lang string) (string, error) {
+	lang = NormalizeLanguage(lang)
+	e.mu.Lock()
+	e.lang = lang
+	e.mu.Unlock()
 	if !e.Ready() {
 		return "", errors.New("the speech model isn't downloaded")
 	}
 	e.srvMu.Lock()
 	defer e.srvMu.Unlock()
-	if err := e.startLocked(ctx); err != nil {
+	if err := e.startLocked(ctx, lang); err != nil {
 		return "", err
 	}
-	text, err := e.inferLocked(ctx, pcm, true)
+	text, err := e.inferLocked(ctx, pcm, true, lang)
 	if err != nil && !e.aliveLocked() {
 		// It died mid-request: start it again once (on the CPU if it
 		// was the GPU build that died).
@@ -611,10 +625,10 @@ func (e *Engine) Transcribe(ctx context.Context, pcm []int16) (string, error) {
 			e.failGPU(fmt.Errorf("it stopped mid-sentence: %w", err))
 		}
 		e.stopLocked()
-		if err2 := e.startLocked(ctx); err2 != nil {
+		if err2 := e.startLocked(ctx, lang); err2 != nil {
 			return "", err2
 		}
-		text, err = e.inferLocked(ctx, pcm, true)
+		text, err = e.inferLocked(ctx, pcm, true, lang)
 	}
 	return text, err
 }
@@ -632,15 +646,18 @@ func (e *Engine) aliveLocked() bool {
 }
 
 // startLocked starts the server if it isn't running: the GPU build when it
-// should be used, else (or if that fails) the CPU build.
-func (e *Engine) startLocked(ctx context.Context) error {
-	if e.aliveLocked() {
+// should be used, else (or if that fails) the CPU build. lang is the
+// language it starts in (each request also names its own); a server
+// started in another language is restarted, so it always runs in the
+// language chosen.
+func (e *Engine) startLocked(ctx context.Context, lang string) error {
+	if e.aliveLocked() && e.srvLang == lang {
 		return nil
 	}
 	e.stopLocked()
 	e.ensureVADLocked(ctx)
 	if e.useGPU() {
-		err := e.launchLocked(ctx, true)
+		err := e.launchLocked(ctx, true, lang)
 		if err == nil {
 			return nil
 		}
@@ -649,7 +666,7 @@ func (e *Engine) startLocked(ctx context.Context) error {
 		}
 		e.failGPU(err)
 	}
-	return e.launchLocked(ctx, false)
+	return e.launchLocked(ctx, false, lang)
 }
 
 // ensureVADLocked fetches the voice detector once a session when it is
@@ -687,8 +704,9 @@ func (e *Engine) deviceNow() string {
 // launchLocked starts one build's server and waits until it answers. The
 // GPU build must also say it put the model on the GPU (it carries ggml's
 // CPU backends too, so with an unusable GPU it would quietly run on the
-// CPU with more DLLs than the CPU build needs).
-func (e *Engine) launchLocked(ctx context.Context, gpu bool) error {
+// CPU with more DLLs than the CPU build needs). Both builds start in lang,
+// never "auto" unless the person chose it.
+func (e *Engine) launchLocked(ctx context.Context, gpu bool, lang string) error {
 	port, err := freePort()
 	if err != nil {
 		return err
@@ -701,7 +719,7 @@ func (e *Engine) launchLocked(ctx context.Context, gpu bool) error {
 		"-m", e.modelPath(),
 		"--host", "127.0.0.1", "--port", strconv.Itoa(port),
 		"-t", strconv.Itoa(threads()),
-		"-l", "auto",
+		"-l", NormalizeLanguage(lang),
 		"-nt",            // no timestamps in the text
 		"--suppress-nst", // no [music] / (coughs) tokens
 		"-nth", "0.6",    // skip segments whisper thinks are not speech
@@ -725,7 +743,7 @@ func (e *Engine) launchLocked(ctx context.Context, gpu bool) error {
 		_ = cmd.Wait()
 		close(exit)
 	}()
-	e.cmd, e.port, e.exit = cmd, port, exit
+	e.cmd, e.port, e.exit, e.srvLang = cmd, port, exit, lang
 	// Wait until it answers (the model loads in about a second).
 	deadline := time.Now().Add(30 * time.Second)
 	for {
@@ -842,8 +860,9 @@ func freePort() (int, error) {
 var inferClient = &http.Client{Timeout: 90 * time.Second}
 
 // inferLocked transcribes pcm; vad false turns the voice detector off for
-// this request only (whisper-server copies its settings per request).
-func (e *Engine) inferLocked(ctx context.Context, pcm []int16, vad bool) (string, error) {
+// this request only (whisper-server copies its settings per request), and
+// lang is this request's language, so a change of setting needs no restart.
+func (e *Engine) inferLocked(ctx context.Context, pcm []int16, vad bool, lang string) (string, error) {
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
 	fw, err := mw.CreateFormFile("file", "speech.wav")
@@ -855,6 +874,7 @@ func (e *Engine) inferLocked(ctx context.Context, pcm []int16, vad bool) (string
 	}
 	_ = mw.WriteField("response_format", "json")
 	_ = mw.WriteField("temperature", "0")
+	_ = mw.WriteField("language", NormalizeLanguage(lang))
 	if !vad {
 		_ = mw.WriteField("vad", "false")
 	}

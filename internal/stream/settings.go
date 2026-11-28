@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf8"
+
+	"github.com/StephenSHorton/toru/internal/transcript"
 )
 
 // Codecs a stream can use. Every viewer's Toru (WebView2) decodes both.
@@ -75,6 +77,10 @@ type Settings struct {
 	// NoiseMode (on = not off) so an older Toru reading this file still
 	// works. A file with only this field gets its NoiseMode from it.
 	NoiseSuppression bool `json:"noiseSuppression"`
+	// TranscribeLanguage is the language this person's own speech is
+	// transcribed in (a whisper code; transcript.LanguageAuto guesses each
+	// line). Only this PC's mic uses it: everyone sets their own.
+	TranscribeLanguage string `json:"transcribeLanguage"`
 
 	// InstallID is this install's room peer id: 16 random bytes in hex, made
 	// on first run and kept, so other members (their call volumes, LAN pins)
@@ -227,6 +233,8 @@ func DefaultSettings() Settings {
 		NotifyLive:       true,
 		NoiseMode:        NoiseStandard,
 		NoiseSuppression: true,
+
+		TranscribeLanguage: transcript.DefaultLanguage,
 	}
 }
 
@@ -299,6 +307,7 @@ func Normalize(s Settings) Settings {
 		s.NoiseMode = d.NoiseMode
 	}
 	s.NoiseSuppression = s.NoiseMode != NoiseOff
+	s.TranscribeLanguage = transcript.NormalizeLanguage(s.TranscribeLanguage)
 	if !validInstallID(s.InstallID) {
 		s.InstallID = "" // NewService makes a fresh one
 	}
