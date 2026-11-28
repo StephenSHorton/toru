@@ -25,7 +25,7 @@ function ok(name: string, cond: boolean, detail?: unknown) {
 const refresh = 1000 / 238;
 
 // A viewport like UI SDK's: a surface at (0, 0), zoom kept within 0.1..4.
-function rig() {
+function rig(mode: () => "mouse" | "touchpad" = () => "mouse") {
   let view = { x: 0, y: 0, zoom: 1 };
   const clamp = (z: number) => Math.min(4, Math.max(0.1, z));
   const viewport = {
@@ -51,6 +51,7 @@ function rig() {
     surface: () => document.body,
     minZoom: () => 0.1,
     maxZoom: () => 4,
+    mode,
     frame: (cb) => ((queued = cb), 1),
     cancelFrame: () => (queued = null),
   });
@@ -195,6 +196,46 @@ const under = (v: { x: number; y: number; zoom: number }, x: number, y: number) 
   ok("Shift+wheel pans left by the wheel's pixels, with no zoom", r.viewport.get().x === before.x - 100 && r.viewport.get().zoom === before.zoom && !r.busy());
   r.wheel(0, 600, 300, { deltaX: 40 });
   ok("a sideways wheel pans sideways", r.viewport.get().x === before.x - 140 && r.viewport.get().y === before.y);
+}
+
+// ── Touchpad mode (whiteboard#63): two-finger scroll pans, pinch zooms ──
+{
+  let mode: "mouse" | "touchpad" = "touchpad";
+  const r = rig(() => mode);
+  const before = { ...r.viewport.get() };
+  r.wheel(40, 600, 300);
+  ok("touchpad: a scroll down pans the board up, at once, with no zoom", r.viewport.get().y === before.y - 40 && r.viewport.get().x === before.x && r.viewport.get().zoom === 1 && !r.busy(), r.viewport.get());
+  r.wheel(-25, 600, 300, { deltaX: 12 });
+  ok("touchpad: a diagonal scroll pans both ways", r.viewport.get().x === before.x - 12 && r.viewport.get().y === before.y - 15, r.viewport.get());
+  r.wheel(0, 600, 300, { deltaX: -30 });
+  ok("touchpad: a sideways scroll pans sideways", r.viewport.get().x === before.x + 18 && r.viewport.get().y === before.y - 15, r.viewport.get());
+  r.wheel(100, 600, 300, { shiftKey: true });
+  ok("touchpad: Shift+wheel still pans sideways", r.viewport.get().x === before.x - 82 && r.viewport.get().y === before.y - 15, r.viewport.get());
+  for (let i = 0; i < 10; i++) {
+    r.wheel(-3, 600, 300, { ctrlKey: true });
+    r.run(8);
+  }
+  r.run(400);
+  ok("touchpad: a pinch zooms, following the fingers (e^0.3)", Math.abs(r.viewport.get().zoom - Math.exp(0.3)) < 1e-12, r.viewport.get());
+  // Switching back: the same plain wheel zooms again.
+  mode = "mouse";
+  const z = r.viewport.get().zoom;
+  r.wheel(-100, 600, 300);
+  r.run(400);
+  ok("switched to mouse: the plain wheel zooms again", Math.abs(r.viewport.get().zoom - z * Math.exp(0.2)) < 1e-12, r.viewport.get());
+}
+
+// ── the choice is kept between sessions (wheel-mode.ts) ───────────────
+{
+  const { wheelMode, setWheelMode, wheelModeKey } = await import("../src/whiteboard/wheel-mode");
+  // A session that saved Touchpad: the next one (this import) starts in it.
+  ok("with nothing saved, the wheel starts as Mouse", localStorage.getItem(wheelModeKey) === null);
+  localStorage.setItem(wheelModeKey, "touchpad");
+  ok("a saved Touchpad is what the next session starts with", wheelMode() === "touchpad");
+  setWheelMode("mouse");
+  ok("picking Mouse saves it", localStorage.getItem(wheelModeKey) === "mouse" && wheelMode() === "mouse");
+  setWheelMode("touchpad");
+  ok("picking Touchpad saves it", localStorage.getItem(wheelModeKey) === "touchpad" && wheelMode() === "touchpad");
 }
 
 // ── something else changing the zoom stops the glide ──────────────────
