@@ -11,7 +11,8 @@
 // createMove moves, a port on every side of a block, lines named for the
 // agent bridge, zoom keys on the surface itself, and the agent actions below.
 //
-// Behaviors: createViewport (pan, wheel and pinch zoom, zoom keys, fit),
+// Behaviors: createViewport (pan, pinch zoom, zoom keys, fit), the wheel's
+// smooth zoom toward the cursor (wheel-zoom.ts),
 // createSelection and createRovingFocus (click, Space, arrows), createLasso
 // (Shift and drag on empty space), createMove (drag, Alt with arrows),
 // createResize (handles, Ctrl with arrows) and createConnect (drag from a
@@ -43,6 +44,7 @@ import {
   type Viewport,
 } from "@ui-sdk/core"
 import { edgePath, type EdgeSide } from "./edge-path"
+import { createWheelZoom } from "./wheel-zoom"
 import type { InkStroke } from "./ink"
 import { layout, type LayoutKind, type LayoutOptions } from "./layout"
 
@@ -531,6 +533,15 @@ const board = /* @__PURE__ */ definePrimitive({
       minZoom: () => 0.1,
       maxZoom: () => 4,
     })
+    // The wheel zooms toward the cursor and glides (wheel-zoom.ts), in place
+    // of UI SDK's viewport.wheel, which pans unless Ctrl is held.
+    const wheelZoom = createWheelZoom({
+      viewport,
+      surface: () => context.element("root"),
+      minZoom: () => 0.1,
+      maxZoom: () => 4,
+    })
+    context.onDestroy(wheelZoom.stop)
     const roving = createRovingFocus<BoardState, { value: string }>(context, {
       slot: "block",
       key: "focused",
@@ -763,6 +774,7 @@ const board = /* @__PURE__ */ definePrimitive({
 
     const api = {
       viewport,
+      wheelZoom,
       roving,
       selection,
       move,
@@ -1252,7 +1264,7 @@ const board = /* @__PURE__ */ definePrimitive({
         style: css(dotBackground(state.viewport)),
       })),
       on: {
-        wheel: (event, { api }) => api.viewport.wheel(event),
+        wheel: (event, { api }) => api.wheelZoom.wheel(event),
         pointerdown: (event, { el, api }) =>
           el && api.rootPointerdown(event, el),
         keydown: (event, { el, api }) => el && api.rootKeydown(event, el),

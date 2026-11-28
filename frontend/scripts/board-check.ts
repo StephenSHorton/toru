@@ -159,16 +159,77 @@ await b.settle();
 
 // ── pan and zoom ──────────────────────────────────────────────────────
 {
-  const start = { ...b.state.viewport };
-  b.root.dispatchEvent(new WheelEvent("wheel", { deltaX: 10, deltaY: 40, bubbles: true, cancelable: true }));
-  ok("wheel pans", b.state.viewport.x === start.x - 10 && b.state.viewport.y === start.y - 40, b.state.viewport);
+  // The wheel on the mounted board (whiteboard#62), with the page's own
+  // animation frames: wheel-zoom-check.ts checks the glide frame by frame.
+  // happy-dom's WheelEvent drops its modifier keys and its point, so they're set on the event here.
+  const wheel = (init: WheelEventInit, keys: { ctrlKey?: boolean; shiftKey?: boolean } = {}) => {
+    const e = new WheelEvent("wheel", { bubbles: true, cancelable: true, ...init });
+    const set = { clientX: init.clientX ?? 0, clientY: init.clientY ?? 0, ...keys };
+    for (const [k, v] of Object.entries(set)) Object.defineProperty(e, k, { value: v });
+    b.root.dispatchEvent(e);
+    return e;
+  };
+  const glided = async () => {
+    for (let i = 0; i < 200 && b.api.wheelZoom.target() !== null; i++) await new Promise((r) => setTimeout(r, 10));
+  };
+  // The board point under a screen point.
+  const under = (x: number, y: number) => {
+    const v = b.state.viewport;
+    return { x: (x - v.x) / v.zoom, y: (y - v.y) / v.zoom };
+  };
+  const near = (a: { x: number; y: number }, c: { x: number; y: number }) => Math.abs(a.x - c.x) < 1e-6 && Math.abs(a.y - c.y) < 1e-6;
 
-  const z0 = b.state.viewport.zoom;
-  // happy-dom's WheelEvent drops ctrlKey, so it's set on the event here.
-  const pinch = new WheelEvent("wheel", { deltaY: -50, clientX: 500, clientY: 300, bubbles: true, cancelable: true });
-  Object.defineProperty(pinch, "ctrlKey", { value: true });
-  b.root.dispatchEvent(pinch);
-  ok("Ctrl+wheel (and trackpad pinch) zooms in", b.state.viewport.zoom > z0, b.state.viewport);
+  {
+    const z0 = b.state.viewport.zoom;
+    const cursor = { x: 730, y: 210 };
+    const pinned = under(cursor.x, cursor.y);
+    const e = wheel({ deltaY: -100, clientX: cursor.x, clientY: cursor.y });
+    ok("plain wheel takes the event from the page", e.defaultPrevented);
+    ok("plain wheel doesn't jump: nothing moves in the event itself", b.state.viewport.zoom === z0, b.state.viewport);
+    await glided();
+    ok("plain wheel up zooms in a notch (1.22×)", Math.abs(b.state.viewport.zoom - z0 * Math.exp(0.2)) < 1e-9, b.state.viewport);
+    ok("the point under the cursor stays under it (zooming in)", near(under(cursor.x, cursor.y), pinned), [under(cursor.x, cursor.y), pinned]);
+    const z1 = b.state.viewport.zoom;
+    wheel({ deltaY: 100, clientX: cursor.x, clientY: cursor.y });
+    await glided();
+    ok("plain wheel down zooms out", b.state.viewport.zoom < z1 && Math.abs(b.state.viewport.zoom - z0) < 1e-9, b.state.viewport);
+    ok("the point under the cursor stays under it (zooming out)", near(under(cursor.x, cursor.y), pinned), [under(cursor.x, cursor.y), pinned]);
+  }
+  {
+    const z0 = b.state.viewport.zoom;
+    const cursor = { x: 500, y: 300 };
+    const pinned = under(cursor.x, cursor.y);
+    // A touchpad pinch: Ctrl and small wheel steps, each 100 × the fingers' log scale.
+    for (let i = 0; i < 5; i++) wheel({ deltaY: -10, clientX: cursor.x, clientY: cursor.y }, { ctrlKey: true });
+    await glided();
+    ok("Ctrl+wheel (a touchpad pinch) zooms in, following the fingers", Math.abs(b.state.viewport.zoom - z0 * Math.exp(0.5)) < 1e-9, b.state.viewport);
+    ok("Ctrl+wheel keeps the point under the cursor", near(under(cursor.x, cursor.y), pinned));
+    const z1 = b.state.viewport.zoom;
+    wheel({ deltaY: 100, clientX: cursor.x, clientY: cursor.y }, { ctrlKey: true });
+    await glided();
+    ok("Ctrl+wheel notch zooms out as much as a plain notch", Math.abs(b.state.viewport.zoom - z1 * Math.exp(-0.2)) < 1e-9, b.state.viewport);
+  }
+  {
+    const start = { ...b.state.viewport };
+    const e = wheel({ deltaY: 100, clientX: 500, clientY: 300 }, { shiftKey: true });
+    ok("Shift+wheel pans sideways, at once", b.state.viewport.x === start.x - 100 && b.state.viewport.y === start.y && b.state.viewport.zoom === start.zoom, b.state.viewport);
+    ok("Shift+wheel takes the event from the page", e.defaultPrevented);
+    // Chromium on Windows sends a Shift wheel as deltaX.
+    wheel({ deltaX: 100, clientX: 500, clientY: 300 }, { shiftKey: true });
+    ok("Shift+wheel sent as deltaX pans sideways too", b.state.viewport.x === start.x - 200 && b.state.viewport.y === start.y, b.state.viewport);
+    // A tilt wheel, or a touchpad's two-finger scroll to the side.
+    wheel({ deltaX: -30, deltaY: 4, clientX: 500, clientY: 300 });
+    ok("a sideways wheel pans sideways", b.state.viewport.x === start.x - 170 && b.state.viewport.zoom === start.zoom, b.state.viewport);
+    ok("a sideways wheel starts no zoom", b.api.wheelZoom.target() === null);
+  }
+  {
+    // A zoom key during a glide wins, and the glide stops.
+    wheel({ deltaY: -300, clientX: 500, clientY: 300 });
+    b.root.focus();
+    await b.keys("0");
+    await glided();
+    ok("a zoom key during a glide wins", b.state.viewport.zoom === 1, b.state.viewport);
+  }
 
   // Keys on the surface itself, with no block focused.
   b.root.focus();
