@@ -237,3 +237,46 @@ func TestLanguageIsFixed(t *testing.T) {
 		})
 	}
 }
+
+// TestWarm: warming starts the server and runs one silent request with the
+// voice detector off (so the model, and a cold GPU build's compile, runs),
+// once per server start; a real line marks it warm too.
+func TestWarm(t *testing.T) {
+	asked := func(e *Engine) []string {
+		t.Helper()
+		raw, _ := os.ReadFile(filepath.Join(e.gpuDir(), "asked-vad"))
+		if len(raw) == 0 {
+			return nil
+		}
+		return strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	}
+	e := fakeEngine(t, rtx, "gpu")
+	if e.Warmed() {
+		t.Fatal("warm before it started")
+	}
+	e.Warm("en")
+	if !e.Warmed() || !e.Status().Running || e.Status().Device != DeviceGPU {
+		t.Fatalf("after Warm: warmed=%v status %+v", e.Warmed(), e.Status())
+	}
+	if got := asked(e); len(got) != 1 || got[0] != "false" {
+		t.Fatalf("warm-up requests %q, want one with vad=false", got)
+	}
+	e.Warm("en") // already warm: no second request
+	if got := asked(e); len(got) != 1 {
+		t.Fatalf("warmed twice: %q", got)
+	}
+	e.Stop()
+	if e.Warmed() {
+		t.Fatal("still warm after Stop")
+	}
+	// A real line after a start marks it warm, so a later Warm adds nothing.
+	_ = transcribeWith(t, e)
+	if !e.Warmed() {
+		t.Fatal("not warm after a line")
+	}
+	n := len(asked(e))
+	e.Warm("en")
+	if got := asked(e); len(got) != n {
+		t.Fatalf("warmed after a line: %q", got)
+	}
+}

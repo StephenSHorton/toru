@@ -5,7 +5,8 @@
 // test can tell which build transcribed (and "+vad" after it when started
 // with the voice detector). It writes the language it was started in (-l)
 // to "started-lang" and each request's language field to "asked-lang",
-// next to it.
+// next to it, and appends each request's vad field (one line, "" when
+// unset) to "asked-vad".
 package main
 
 import (
@@ -48,6 +49,10 @@ func main() {
 	}
 	http.HandleFunc("/inference", func(w http.ResponseWriter, r *http.Request) {
 		_ = os.WriteFile(filepath.Join(dir, "asked-lang"), []byte(r.FormValue("language")), 0o644)
+		if f, err := os.OpenFile(filepath.Join(dir, "asked-vad"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+			fmt.Fprintln(f, r.FormValue("vad"))
+			_ = f.Close()
+		}
 		fmt.Fprintf(w, `{"text":%q}`, answer)
 	})
 	_ = http.ListenAndServe("127.0.0.1:"+*port, nil)
