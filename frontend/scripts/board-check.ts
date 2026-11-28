@@ -11,7 +11,7 @@ GlobalRegistrator.register({ url: "http://127.0.0.1/" });
 
 const { mount } = await import("@ui-sdk/core/testing");
 const { createAgent } = await import("@ui-sdk/core/agent");
-const { board, nameLines, facing, dotGrid } = await import("../src/whiteboard/board");
+const { board, nameLines, facing, dotGrid, dotLevel, dotMinGap, dotBackground } = await import("../src/whiteboard/board");
 const { edgePath } = await import("../src/whiteboard/edge-path");
 
 type Blocks = import("../src/whiteboard/board").BoardBlocks;
@@ -400,6 +400,47 @@ function shiftPress(el: HTMLElement) {
 }
 
 b.unmount();
+
+// ── The dot grid's levels as you zoom (whiteboard#61) ─────────────────
+{
+  // From the closest zoom (4) to the farthest (0.1), finely: the dots shown
+  // are never under dotMinGap apart, the grid is always dotGrid times a power
+  // of 2, and the picture never jumps from one step to the next.
+  // How strongly the dot on snap-grid point i (0, 24, 48, ... board units
+  // along a row) shows: on a fine dot, fade; on a coarse one, in full.
+  const strength = (z: number, i: number) => {
+    const { fine, fade } = dotLevel(z);
+    const m = Math.round(fine / (dotGrid * z));
+    if (i % m) return 0;
+    return fade >= 1 || i % (2 * m) === 0 ? 1 : fade;
+  };
+  let worstGap = Infinity;
+  let notPower = 0;
+  let worstJump = 0;
+  for (let z = 4; z >= 0.1; z *= 0.999) {
+    const l = dotLevel(z);
+    worstGap = Math.min(worstGap, l.fade > 0 ? l.fine : l.fine * 2);
+    const k = Math.log2(l.fine / (dotGrid * z));
+    if (Math.abs(k - Math.round(k)) > 1e-9 || k < -1e-9) notPower++;
+    for (let i = 0; i < 64; i++) worstJump = Math.max(worstJump, Math.abs(strength(z, i) - strength(z * 0.999, i)));
+  }
+  ok("zoomed out, shown dots are never under 12px apart", dotMinGap === 12 && worstGap >= dotMinGap - 1e-9, worstGap);
+  ok("the grid steps by 2s from the snap grid", notPower === 0, notPower);
+  ok("the grid cross-fades: no step pops", worstJump < 0.02, worstJump);
+  ok("zoomed in, every snap-grid dot in full", dotLevel(1).fine === 24 && dotLevel(1).fade === 1 && dotLevel(4).fine === 96 && dotLevel(4).fade === 1);
+  ok("at the farthest zoom, dots 192 board units apart", Math.abs(dotLevel(0.1).fine - 19.2) < 1e-9 && dotLevel(0.1).fade > 0 && dotLevel(0.1).fade < 1, dotLevel(0.1));
+
+  const full = dotBackground({ x: 10, y: 20, zoom: 1 });
+  ok("in full, one layer of dots on the board's 0", full["background-image"].split("radial").length === 2 && full["background-size"] === "24px 24px" && full["background-position"] === "-2px 8px", full);
+  const fading = dotBackground({ x: 0, y: 0, zoom: 0.4 }); // fine 19.2px
+  const layers = fading["background-image"].split("radial-gradient").length - 1;
+  ok("fading, the coarse grid and three layers between", layers === 4 && fading["background-size"] === "38.4px 38.4px", fading);
+  ok("fading, the fine dots at their strength", fading["background-image"].includes(`${Math.round(dotLevel(0.4).fade * 64) / 0.64}%`), fading);
+  ok("fading, the coarse grid's dot on the board's 0", fading["background-position"].startsWith("-19.2px -19.2px,"), fading["background-position"]);
+  ok("every dot stays 1px across", [full, fading].every((f) => f["background-image"].split("radial-gradient").slice(1).every((g) => g.includes(" 1px, transparent 1.5px"))));
+  const panned = dotBackground({ x: 500, y: -300, zoom: 0.4 });
+  ok("a pan keeps the same image", panned["background-image"] === fading["background-image"]);
+}
 
 // ── Snap to grid: a board on the dots' grid (dotGrid, 24) ─────────────
 {

@@ -11,8 +11,10 @@
     box-sizing: border-box;
     background-color: var(--background);
     background-image: radial-gradient(circle, var(--board-dot) 1px, transparent 1.5px);
-    /* A dot every 24 board units. board.ts sets the size and position from
-       the viewport as it pans and zooms, so the dots move with the blocks. */
+    /* A dot every 24 board units. board.ts (dotBackground) sets the image,
+       size and position from the viewport as it pans and zooms, so the dots
+       move with the blocks, stay 1px across, and step up to every 2nd, 4th,
+       ... dot as you zoom out, cross-fading, never under 12px apart. */
     background-size: 24px 24px;
     cursor: grab;
     outline: none;

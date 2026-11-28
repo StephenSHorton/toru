@@ -708,7 +708,8 @@ change to the board: one cause of the typing frames and most of the press
 and the drop.
 
 The dots stay on the board: one every 24 board units from (0, 0), the same
-grid Snap to grid uses (whiteboard#24).
+grid Snap to grid uses (whiteboard#24). Zoomed out, the grid shows every 2nd,
+4th, ... of those dots (whiteboard#61, below).
 
 ### Only the changed block renders on a key or a drop (whiteboard#50)
 
@@ -1392,6 +1393,85 @@ library browsers and the main window use them.
   focus-within, a named group, a stacked variant on an enabled and a
   disabled tile) and finds every computed property of each element and its
   descendants the same before and after.
+
+### The dot grid steps up as you zoom out (whiteboard#61)
+
+Before, the dots were one every 24 board units at every zoom, so zoomed out
+they bunched up: 7 px apart at 30%, 2.4 px at 10%, a grey wash. Now the grid
+works as tldraw, Figma and Miro do (`dotLevel` and `dotBackground` in
+`whiteboard/board.ts`):
+
+- **Levels.** From 100% up every 24-unit dot shows. Zooming out from 100%
+  to 50%, every other dot fades out, leaving every 2nd (48 units); from 50%
+  to 25% every other of those fades, leaving every 4th; and so on. Each
+  level's dots are a subset of the finer ones, so a dot never moves.
+- **Never under 12 px.** The finest dots shown (`fine`) are at least 12 px
+  apart on screen (`dotMinGap`). Between 12 and 24 px they fade in
+  (smoothstep), and every 2nd of them, the coarse grid, shows in full. At 24
+  px every dot is in full, which is exactly what the next level shows with its
+  own fine dots at 0, so stepping from one level to the next changes nothing
+  on screen: no pop.
+- **Same size and colour.** Each dot is 1 px across on screen at every zoom,
+  in the theme's `--board-dot`. While fine dots fade the background is four
+  layers, the coarse grid in full and three layers of the fine dots between
+  its dots at their strength (`color-mix` of `--board-dot`), so no dot is
+  drawn twice. With fine dots in full it is one layer, as before.
+- **Cost.** Background image, size and position are set on the board alone
+  and aren't inherited, as whiteboard#43 left them. The strength is rounded to
+  1/64, so a pan keeps the same image string; only a zoom changes it.
+- The grid doesn't fade out at the farthest zoom (10%): there every 16th dot
+  shows in full, 38.4 px apart, and every 8th between them at about two
+  thirds strength, 19.2 px apart.
+
+**Snap to grid keeps the 24-unit grid.** Every dot on screen is on it, so a
+block snapped to 24 lines up with the dots and with blocks placed at any other
+zoom. Snapping to the dots shown would make a block's place depend on the
+zoom it was dragged at: zoomed out to 10% a drag would jump in 192-unit
+steps, and blocks laid out at 100% would no longer line up with blocks moved
+at 30%. At 10% a 24-unit step is 2.4 px on screen, finer than a pointer moves.
+
+**Checked** by `bun scripts/board-check.ts` (the levels from 400% to 10% in
+0.1% steps: shown dots never under 12 px, every level 24 × 2ⁿ, and no dot's
+strength changes by more than 2% between steps; the layers, positions and
+1 px size), and in WebView2 on DESKTOP-STEPHEN on the Boxes Inc copy:
+screenshots at 100%, 50%, 30%, 15% and 10% in both themes, and a sweep from
+200% to 10% in 1% steps, main against this change. In the sweep the smallest
+gap between clearly visible dots is 17 px on this change and 3 px on main.
+The dots' total ink in a patch of board drops by about 30% for a few steps
+just under each level's hand-over (100%, 50%, 25%, 12.5%, where the tile
+crosses 24 px). Enlarged, the same dots stay in the same places at the same
+peak contrast; only each dot's pixels change shape, from a "+" centred on a
+pixel to a 2×2 blob, as the browser rasterises a dot on a tile just under 24
+px. Main does exactly the same at 100% (258 to 198 in a dot's 3×3 ink, against
+271 to 198 here at 50%), where nothing changes level, so it is not a level
+popping.
+
+**Frames.** Measured as the whiteboard cards were: WebView2 on
+DESKTOP-STEPHEN in the `board-perf-host` window, 1384×861 at 1×, the 238 Hz
+screen on (4.2 ms a frame, so two intervals are 8.4 ms), production builds of
+`board-perf.html`, the Boxes Inc copy (63 blocks, 15 links, 15 ink strokes),
+CPU at 82–87% from other work on the computer. `bun scripts/board-perf.ts
+--only idle,pan,scroll,zoom --no-profile`, three runs a set, two sets of each
+build in each theme, `main` (`2f91274`) and this change taken in turn. The
+board opens fitted at 29%, where this change draws the four layers, so pan
+and scroll measure the new path; the zoom action's wheel sweeps 10% to 400%
+and back, through every level. A new `--zoom` option opens the board at a
+zoom of choice instead of the fit.
+
+| Action | `main`, light | This change, light | `main`, dark | This change, dark |
+| --- | --- | --- | --- | --- |
+| Pan | 239–240 fps, p95 4.3 ms, worst 8.3–12.4 ms, 0–1 over 2 intervals | 239–240 fps, p95 4.3 ms, worst 8.4–12.5 ms, 0–1 | 239–240 fps, p95 4.3 ms, worst 12.5–20.8 ms, 1–2 | 239–240 fps, p95 4.3 ms, worst 8.4–12.5 ms, 0–1 |
+| Scroll | 239–240 fps, p95 4.3 ms, worst 8.5–12.5 ms, 0–1 | 239–240 fps, p95 4.3 ms, worst 8.4 ms, 0 | 239–240 fps, p95 4.3 ms, worst 8.3–12.4 ms, 0–1 | 238–239 fps, p95 4.3 ms, worst 8.4–12.5 ms, 0–1 |
+| Zoom | 240 fps, p95 4.3 ms, worst 8.3–12.5 ms, 0–1 | 238–240 fps, p95 4.3 ms, worst 8.4–16.8 ms, 0–2 | 237–240 fps, p95 4.3 ms, worst 8.4–33.2 ms, 0–5 | 240 fps, p95 4.3 ms, worst 8.4–12.4 ms, 0–1 |
+| Idle (no input) | worst 16.6 ms, 1 over 2 intervals | worst 12.5–12.7 ms, 1–2 | worst 12.6 ms, 1–2 | worst 12.5–12.6 ms, 1–2 |
+
+Main thread a second, the same on both builds: pan 118–137 ms script and
+31–39 ms style, scroll 72–85 ms and 17–19 ms, zoom 27–38 ms and 4–6 ms. The
+odd frame over 2 intervals comes as often idle as in any action, on both
+builds. With the CPU slowed 4× (`--cpu 4`, light, two runs of each in turn)
+both builds drop frames and vary run to run: pan 67–87 fps on `main`, 88–103
+on this change; zoom 153–156 and 159–185. Painting four layers of dots
+instead of one costs nothing these runs can see.
 
 ### Middle-drag and Space pan, like Figma, tldraw and Miro (whiteboard#60)
 
