@@ -312,7 +312,12 @@
             ]
           }
         }
-      ]
+      ],
+      "textBase": {
+        "s1": {
+          "text": "First idea"
+        }
+      }
     },
     {
       "kind": "undo",
@@ -686,7 +691,12 @@
           "toPort": "left",
           "label": "depends on"
         }
-      ]
+      ],
+      "textBase": {
+        "lnk-12": {
+          "label": "leads to"
+        }
+      }
     },
     {
       "source": "person",
@@ -749,6 +759,12 @@
     },
     {
       "source": "person",
+      "textBase": {
+        "s2": {
+          "text": "Second",
+          "color": "pink"
+        }
+      },
       "blocks": [
         {
           "id": "s2",
@@ -853,7 +869,12 @@
             "fixed": false
           }
         }
-      ]
+      ],
+      "textBase": {
+        "u1": {
+          "title": "Save fails"
+        }
+      }
     },
     {
       "kind": "undo",
@@ -874,7 +895,12 @@
           },
           "locked": true
         }
-      ]
+      ],
+      "textBase": {
+        "s3": {
+          "text": "Locked, no lines"
+        }
+      }
     },
     {
       "kind": "undo",
@@ -900,7 +926,12 @@
             ]
           }
         }
-      ]
+      ],
+      "textBase": {
+        "s2": {
+          "text": "Typed in place"
+        }
+      }
     },
     {
       "source": "person",

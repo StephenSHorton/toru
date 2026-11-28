@@ -103,11 +103,17 @@ function boardLiveDemo(): Plugin {
   // room instead (board_share_demo_test.go), shown side by side at
   // /share-demo.html.
   let share = false;
+  // `vite --mode presence-demo`: the same two Torus in a room in Go's own
+  // process, with no agents, at /presence-demo.html: each person's pointer,
+  // selection and typing played in their window and seen in the other's
+  // (whiteboard#65).
+  let presence = false;
   return {
     name: "toru-board-live-demo",
     apply: "serve",
     config: (_, env) => {
-      share = env.mode === "share-demo";
+      presence = env.mode === "presence-demo";
+      share = env.mode === "share-demo" || presence;
       on = share || env.mode === "board-demo" || !!process.env.TORU_BOARD_DEMO;
       return on ? { server: { proxy: { "/__board/live/": target, "/__board/live-b/": target } } } : {};
     },
@@ -120,6 +126,7 @@ function boardLiveDemo(): Plugin {
         env: {
           ...process.env,
           [share ? "TORU_BOARD_SHARE_DEMO_PORT" : "TORU_BOARD_DEMO_PORT"]: String(port),
+          ...(presence ? { TORU_BOARD_SHARE_DEMO_ROOM: "local", TORU_BOARD_SHARE_DEMO_AGENTS: "0" } : {}),
           TORU_BOARD_DEMO_PARENT: String(process.pid),
         },
         stdio: ["ignore", "inherit", "inherit"],

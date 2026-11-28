@@ -78,6 +78,14 @@ type BoardOp = {
   types?: BlockDef[]
   /** Custom block types taken off the board (undo uses it). */
   dropTypes?: string[]
+  /**
+   * For a change someone typed: the text each typed field was typed on, by
+   * item id and field (a block's prop; a frame's "name", a stroke's "text",
+   * a link's "label"). The board merges what was typed with what changed
+   * since (Go's textmerge.go), so two people typing in one text both keep
+   * their words. Never in an op as applied.
+   */
+  textBase?: Record<string, Record<string, string>>
 }
 
 type ListKey = "frames" | "blocks" | "ink" | "links"

@@ -40,8 +40,9 @@ export class Block {
      */
     "group"?: string;
     "props": json$0.RawMessage;
+
     /**
-     * the person can't move, resize or delete it in the window
+     * nobody moves, resizes or deletes it until the person unlocks it (lock.go)
      */
     "locked"?: boolean;
     "createdBy"?: Source;
@@ -523,7 +524,7 @@ export class Link {
     "label"?: string;
 
     /**
-     * style: arrow heads, dash, colour
+     * style: start, end ("arrow" or "none"), dash ("solid", "dashed", "dotted"), color (a block colour)
      */
     "props"?: json$0.RawMessage;
     "locked"?: boolean;
@@ -633,6 +634,16 @@ export class Op {
     "pos"?: { [_ in string]?: number };
 
     /**
+     * TextBase says, for a change someone typed, which text each typed
+     * field was typed on: item id → field → text. A block's field is one of
+     * its props; a frame's is "name", a stroke's "text", a link's "label".
+     * Applying it, the board merges the typed text with what changed since
+     * (textmerge.go), so two people typing in one text both keep their
+     * words. It never reaches the op as applied.
+     */
+    "textBase"?: { [_ in string]?: { [_ in string]?: string } };
+
+    /**
      * Types puts custom block type definitions on the board (BlockDef):
      * a new type is added, a newer version of one the board has (same
      * Origin) replaces it. DropTypes takes types off; a type a block still
@@ -660,8 +671,9 @@ export class Op {
         const $$createField8_0 = $$createType7;
         const $$createField9_0 = $$createType5;
         const $$createField10_0 = $$createType15;
-        const $$createField11_0 = $$createType9;
-        const $$createField12_0 = $$createType14;
+        const $$createField11_0 = $$createType17;
+        const $$createField12_0 = $$createType9;
+        const $$createField13_0 = $$createType14;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("delete" in $$parsedSource) {
             $$parsedSource["delete"] = $$createField5_0($$parsedSource["delete"]);
@@ -681,11 +693,14 @@ export class Op {
         if ("pos" in $$parsedSource) {
             $$parsedSource["pos"] = $$createField10_0($$parsedSource["pos"]);
         }
+        if ("textBase" in $$parsedSource) {
+            $$parsedSource["textBase"] = $$createField11_0($$parsedSource["textBase"]);
+        }
         if ("types" in $$parsedSource) {
-            $$parsedSource["types"] = $$createField11_0($$parsedSource["types"]);
+            $$parsedSource["types"] = $$createField12_0($$parsedSource["types"]);
         }
         if ("dropTypes" in $$parsedSource) {
-            $$parsedSource["dropTypes"] = $$createField12_0($$parsedSource["dropTypes"]);
+            $$parsedSource["dropTypes"] = $$createField13_0($$parsedSource["dropTypes"]);
         }
         return new Op($$parsedSource as Partial<Op>);
     }
@@ -755,7 +770,7 @@ export class Stroke {
      * Creates a new Stroke instance from a string or object.
      */
     static createFrom($$source: any = {}): Stroke {
-        const $$createField1_0 = $$createType16;
+        const $$createField1_0 = $$createType18;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("points" in $$parsedSource) {
             $$parsedSource["points"] = $$createField1_0($$parsedSource["points"]);
@@ -832,4 +847,6 @@ const $$createType12 = BrokenBlock.createFrom;
 const $$createType13 = $Create.Array($$createType12);
 const $$createType14 = $Create.Array($Create.Any);
 const $$createType15 = $Create.Map($Create.Any, $Create.Any);
-const $$createType16 = $Create.Array($Create.Any);
+const $$createType16 = $Create.Map($Create.Any, $Create.Any);
+const $$createType17 = $Create.Map($Create.Any, $$createType16);
+const $$createType18 = $Create.Array($Create.Any);

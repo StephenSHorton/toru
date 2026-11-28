@@ -1,0 +1,374 @@
+// Others at a shared board, drawn over it (whiteboard#65), and this
+// person's presence sent to them. presence.ts holds the parts without React.
+//
+// - Each other person's pointer: an arrow in their colour with their name,
+//   eased toward each update so it glides, never jumps. It hides when their
+//   pointer leaves their board window or they close the board, and fades
+//   once it has been still for a while.
+// - What they have selected: an outline in their colour, with their name.
+// - What they type into a sticky, a block's text or a text label: the
+//   letters as they type them, with a caret in their colour.
+//
+// Drawn on screen, over the world, from the viewport each frame, so it
+// stays the same size at any zoom and never touches the board's blocks or
+// their renders.
+import * as React from "react"
+import { useBoard } from "./BoardView"
+import { blockTextFields, type BoardBlocks } from "./board"
+import type { LiveBoard } from "./live"
+import { cursorOpacity, ease, typedText, type Peer, type PresencePeers, type PresenceSender, type Point, type Typing } from "./presence"
+import { mapCaret, textSplice } from "./text-merge"
+import "./presence.css"
+
+type Selection = { get(): readonly string[]; subscribe(listener: () => void): () => void }
+
+type Props = {
+  live: LiveBoard
+  peers: PresencePeers
+  sender: PresenceSender
+  selection: Selection
+}
+
+/** The editors a person types a text label in, with the text tool. */
+const labelEditor = '[data-slot="shape-text-editor"]'
+
+function PresenceLayer({ live, peers, sender, selection }: Props) {
+  const api = useBoard()
+  const layer = React.useRef<HTMLDivElement>(null)
+  const list = React.useSyncExternalStore(peers.subscribe, peers.getPeers, peers.getPeers)
+
+  // ── this person's presence ──────────────────────────────────────────
+  React.useEffect(() => {
+    const root = layer.current?.closest<HTMLElement>('[data-slot="board"]')
+    if (!root) return
+    let last: { x: number; y: number } | null = null
+    const at = (clientX: number, clientY: number) => {
+      const p = api.viewport.toCanvas(clientX, clientY)
+      return { x: Math.round(p.x * 10) / 10, y: Math.round(p.y * 10) / 10 }
+    }
+    const move = (e: PointerEvent) => {
+      last = { x: e.clientX, y: e.clientY }
+      sender.set({ cursor: at(e.clientX, e.clientY) })
+    }
+    // The pointer left the window (or the board): their cursor hides for the others.
+    const out = (e: MouseEvent) => {
+      if (!e.relatedTarget) {
+        last = null
+        sender.set({ cursor: null })
+      }
+    }
+    const leave = () => {
+      last = null
+      sender.set({ cursor: null })
+    }
+    // A pan or zoom under a still pointer moves where it is on the board.
+    const wheel = () => {
+      if (last) requestAnimationFrame(() => last && sender.set({ cursor: at(last.x, last.y) }))
+    }
+    root.addEventListener("pointermove", move)
+    root.addEventListener("pointerleave", leave)
+    root.addEventListener("wheel", wheel, { passive: true })
+    document.addEventListener("mouseout", out)
+    window.addEventListener("blur", leave)
+    const sendSelection = () => sender.set({ selection: [...selection.get()] })
+    sendSelection()
+    const offSel = selection.subscribe(sendSelection)
+
+    // Typing: whatever text field has focus, as it changes.
+    const typing = () => sender.set({ typing: typingNow(live) })
+    document.addEventListener("input", typing, true)
+    document.addEventListener("selectionchange", typing)
+    document.addEventListener("focusin", typing)
+    const blurred = () => setTimeout(typing, 0)
+    document.addEventListener("focusout", blurred)
+
+    // A change that lands under the person's typing merges into it: the caret stays by their letters.
+    const offRebase = live.onRebase(({ id, before, after }) => {
+      const el = document.activeElement as HTMLTextAreaElement | HTMLInputElement | null
+      if (!el || !("selectionStart" in el) || el.value !== before || !el.closest(`[data-block="${CSS.escape(id)}"]`)) return
+      const start = mapCaret(before, after, el.selectionStart ?? before.length)
+      const end = mapCaret(before, after, el.selectionEnd ?? before.length)
+      setTimeout(() => {
+        if (document.activeElement === el && el.value === after) el.setSelectionRange(start, end)
+      }, 0)
+    })
+    return () => {
+      root.removeEventListener("pointermove", move)
+      root.removeEventListener("pointerleave", leave)
+      root.removeEventListener("wheel", wheel)
+      document.removeEventListener("mouseout", out)
+      window.removeEventListener("blur", leave)
+      document.removeEventListener("input", typing, true)
+      document.removeEventListener("selectionchange", typing)
+      document.removeEventListener("focusin", typing)
+      document.removeEventListener("focusout", blurred)
+      offSel()
+      offRebase()
+    }
+  }, [api, live, sender, selection])
+
+  // ── others' typing, shown in their blocks ───────────────────────────
+  React.useEffect(() => {
+    const apply = () => {
+      const drafts = new Map<string, Record<string, string>>()
+      for (const p of peers.getPeers()) {
+        const t = p.body.typing
+        if (!t?.block || !t.field) continue
+        const text = typedText(t, live.copyText(t.block, t.field))
+        if (text !== undefined) drafts.set(t.block, { ...drafts.get(t.block), [t.field]: text })
+      }
+      live.setDrafts(drafts)
+    }
+    apply()
+    const off = peers.subscribe(apply)
+    const offLive = live.subscribe(() => queueMicrotask(apply))
+    return () => {
+      off()
+      offLive()
+      live.setDrafts(new Map())
+    }
+  }, [live, peers])
+
+  // ── drawing: positions each frame, eased ────────────────────────────
+  const shown = React.useRef(new Map<string, { at: Point; t: number }>())
+  const anyone = list.length > 0
+  React.useEffect(() => {
+    if (!anyone) return
+    let frame = 0
+    let prev = performance.now()
+    const draw = (now: number) => {
+      const dt = Math.min(100, now - prev)
+      prev = now
+      place(layer.current, api, live.getState().view.blocks, peers.getPeers(), shown.current, dt)
+      frame = requestAnimationFrame(draw)
+    }
+    frame = requestAnimationFrame(draw)
+    return () => cancelAnimationFrame(frame)
+  }, [anyone, api, live, peers])
+  // Marks just drawn go in place at once, so a window that doesn't paint
+  // frames (hidden) still has them where they are; cursors already shown
+  // keep easing from where they are.
+  React.useLayoutEffect(() => {
+    place(layer.current, api, live.getState().view.blocks, list, shown.current, 0)
+  }, [list, api, live])
+
+  return (
+    <div ref={layer} data-slot="board-presence" aria-hidden="true">
+      {list.map((p) => (
+        <PeerMarks key={p.peer} peer={p} />
+      ))}
+    </div>
+  )
+}
+
+/** One person's marks: their selection outlines, their caret, their cursor. Placed by `place`. */
+function PeerMarks({ peer }: { peer: Peer }) {
+  const { body } = peer
+  const style = { "--peer": peer.color } as React.CSSProperties
+  const label = body.typing?.label
+  return (
+    <div data-slot="presence-peer" data-peer={peer.peer} data-name={peer.name} style={style}>
+      {(body.selection ?? []).map((id) => (
+        <div key={id} data-slot="presence-outline" data-of={id}>
+          <span data-slot="presence-tag">{peer.name}</span>
+        </div>
+      ))}
+      {label && (
+        <div data-slot="presence-label" data-text={label.text} style={{ color: label.color }}>
+          {label.text || "\u200b"}
+        </div>
+      )}
+      {body.typing && (
+        <div data-slot="presence-caret" data-block={body.typing.block} data-caret={body.typing.caret}>
+          <span data-slot="presence-tag">{peer.name}</span>
+        </div>
+      )}
+      {body.cursor && (
+        <div data-slot="presence-cursor" data-x={body.cursor.x} data-y={body.cursor.y}>
+          <svg width="18" height="20" viewBox="0 0 18 20">
+            <path d="M1 1 L1 16 L5.2 12.2 L8 18.5 L10.8 17.3 L8.1 11 L14 11 Z" fill="var(--peer)" stroke="white" strokeWidth="1.4" strokeLinejoin="round" />
+          </svg>
+          <span data-slot="presence-name">{peer.name}</span>
+          {body.message && <span data-slot="presence-message">{body.message}</span>}
+        </div>
+      )}
+    </div>
+  )
+}
+
+type BoardApi = ReturnType<typeof useBoard>
+
+/** Puts every peer's marks where they are on screen now. */
+function place(layer: HTMLDivElement | null, api: BoardApi, blocks: BoardBlocks, peers: Peer[], shown: Map<string, { at: Point; t: number }>, dt: number) {
+  if (!layer) return
+  const root = layer.parentElement
+  if (!root) return
+  const box = root.getBoundingClientRect()
+  const screen = (p: Point) => {
+    const s = api.viewport.toScreen(p)
+    return { x: s.x - box.left, y: s.y - box.top }
+  }
+  const zoom = api.viewport.get().zoom || 1
+  const now = Date.now()
+  for (const p of peers) {
+    const el = layer.querySelector<HTMLElement>(`[data-slot="presence-peer"][data-peer="${CSS.escape(p.peer)}"]`)
+    if (!el) continue
+    // The cursor, eased toward where they are.
+    const cursor = el.querySelector<HTMLElement>('[data-slot="presence-cursor"]')
+    if (cursor && p.body.cursor) {
+      const target = p.body.cursor
+      const was = shown.get(p.peer)
+      const at = was ? ease(was.at, target, dt) : target
+      shown.set(p.peer, { at, t: now })
+      const s = screen(at)
+      cursor.style.transform = `translate(${s.x}px, ${s.y}px)`
+      cursor.style.opacity = String(cursorOpacity(p.movedAt, now))
+    } else {
+      // Gone off the board: next time it comes back, it starts where it is.
+      shown.delete(p.peer)
+    }
+    // Their selection.
+    for (const o of el.querySelectorAll<HTMLElement>('[data-slot="presence-outline"]')) {
+      const b = blocks[o.dataset.of ?? ""]
+      if (!b) {
+        o.style.display = "none"
+        continue
+      }
+      const a = screen({ x: b.x, y: b.y })
+      o.style.display = ""
+      o.style.transform = `translate(${a.x - 3}px, ${a.y - 3}px)`
+      o.style.width = `${b.width * zoom + 6}px`
+      o.style.height = `${b.height * zoom + 6}px`
+    }
+    // Their caret, and a label they're typing.
+    const caret = el.querySelector<HTMLElement>('[data-slot="presence-caret"]')
+    const t = p.body.typing
+    if (caret && t) {
+      const at = t.label ? labelCaret(t, zoom, screen) : blockCaret(root, t, box)
+      if (at) {
+        caret.style.display = ""
+        caret.style.transform = `translate(${at.x}px, ${at.y}px)`
+        caret.style.height = `${at.h}px`
+      } else caret.style.display = "none"
+    }
+    const label = el.querySelector<HTMLElement>('[data-slot="presence-label"]')
+    if (label && t?.label) {
+      const a = screen({ x: t.label.x, y: t.label.y })
+      label.style.transform = `translate(${a.x}px, ${a.y}px)`
+      label.style.fontSize = `${t.label.size * zoom}px`
+    }
+  }
+}
+
+/** The caret in a block's text field, on screen in the layer's units. */
+function blockCaret(root: HTMLElement, t: Typing, box: DOMRect): { x: number; y: number; h: number } | null {
+  if (!t.block) return null
+  const block = root.querySelector<HTMLElement>(`[data-block="${CSS.escape(t.block)}"]`)
+  const field = block ? [...block.querySelectorAll<HTMLElement>(blockTextFields)][t.n ?? 0] : null
+  if (!field) return null
+  const c = caretIn(field as HTMLTextAreaElement | HTMLInputElement, t.caret)
+  return c ? { x: c.x - box.left, y: c.y - box.top, h: c.h } : null
+}
+
+/**
+ * Where a caret at `at` sits in a text field, in client pixels: the text up
+ * to it laid out in a copy of the field with the field's own font, width
+ * and wrapping, scaled by the board's zoom.
+ */
+function caretIn(field: HTMLTextAreaElement | HTMLInputElement, at: number): { x: number; y: number; h: number } | null {
+  if (!field.offsetWidth) return null
+  const rect = field.getBoundingClientRect()
+  const scale = rect.width / field.offsetWidth
+  const spot = caretSpot(field, at)
+  return {
+    x: rect.left + (spot.x - field.scrollLeft) * scale,
+    y: rect.top + (spot.y - field.scrollTop) * scale,
+    h: spot.h * scale,
+  }
+}
+
+// The last spot measured in each field: laid out again only when its text,
+// the caret or its width changes, not on every frame.
+const spots = new WeakMap<Element, { key: string; x: number; y: number; h: number }>()
+
+/** Where a caret at `at` sits in a field, in its own unscaled pixels. */
+function caretSpot(field: HTMLTextAreaElement | HTMLInputElement, at: number) {
+  const text = field.value
+  const key = `${field.offsetWidth}\u0000${at}\u0000${text}`
+  const was = spots.get(field)
+  if (was?.key === key) return was
+  const css = getComputedStyle(field)
+  const mirror = document.createElement("div")
+  const textarea = field.tagName === "TEXTAREA"
+  for (const k of ["boxSizing", "width", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth", "fontFamily", "fontSize", "fontWeight", "fontStyle", "letterSpacing", "lineHeight", "textAlign", "textTransform", "wordSpacing", "tabSize"] as const) {
+    mirror.style[k] = css[k]
+  }
+  mirror.style.position = "fixed"
+  mirror.style.left = "-10000px"
+  mirror.style.top = "0"
+  mirror.style.visibility = "hidden"
+  mirror.style.whiteSpace = textarea ? "pre-wrap" : "pre"
+  mirror.style.overflowWrap = textarea ? "break-word" : "normal"
+  mirror.style.borderStyle = "solid"
+  mirror.textContent = text.slice(0, Math.min(at, text.length))
+  const mark = document.createElement("span")
+  mark.textContent = "\u200b"
+  mirror.appendChild(mark)
+  document.body.appendChild(mirror)
+  const spot = { key, x: mark.offsetLeft, y: mark.offsetTop, h: parseFloat(css.lineHeight) || parseFloat(css.fontSize) * 1.25 }
+  mirror.remove()
+  spots.set(field, spot)
+  return spot
+}
+
+let measure: CanvasRenderingContext2D | null = null
+
+/** The caret in a text label being typed, from its text and size. */
+function labelCaret(t: Typing, zoom: number, screen: (p: Point) => Point): { x: number; y: number; h: number } | null {
+  const l = t.label!
+  const before = l.text.slice(0, t.caret).split("\n")
+  const line = before.length - 1
+  measure ??= document.createElement("canvas").getContext("2d")
+  let w = before[line].length * l.size * 0.55
+  if (measure) {
+    measure.font = `${l.size}px ${getComputedStyle(document.body).fontFamily}`
+    w = measure.measureText(before[line]).width
+  }
+  const a = screen({ x: l.x + w, y: l.y + line * l.size * 1.25 })
+  return { x: a.x, y: a.y, h: l.size * 1.25 * zoom }
+}
+
+/** What the person is typing in now, if anything, for the others. */
+function typingNow(live: LiveBoard): Typing | null {
+  const el = document.activeElement as HTMLTextAreaElement | HTMLInputElement | null
+  if (!el || !("selectionStart" in el) || typeof el.value !== "string") return null
+  const caret = el.selectionStart ?? el.value.length
+  if (el.matches(labelEditor)) {
+    const x = parseFloat(el.style.left)
+    const y = parseFloat(el.style.top)
+    const size = parseFloat(el.style.fontSize)
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(size)) return null
+    return {
+      label: { id: el.dataset.label || undefined, x, y, size, color: getComputedStyle(el).color, text: el.value.slice(0, 2000) },
+      caret,
+    }
+  }
+  const blockEl = el.closest<HTMLElement>("[data-block]")
+  const id = blockEl?.getAttribute("data-block")
+  if (!blockEl || !id || !el.matches(blockTextFields)) return null
+  const n = [...blockEl.querySelectorAll<HTMLElement>(blockTextFields)].indexOf(el)
+  const block = live.getState().view.blocks[id]
+  const props = (block?.props ?? {}) as Record<string, unknown>
+  const field = Object.keys(props).find((k) => props[k] === el.value)
+  const t: Typing = { block: id, n: Math.max(0, n), caret }
+  if (field) {
+    const copy = live.copyText(id, field) ?? ""
+    const s = textSplice(copy, el.value)
+    t.field = field
+    // A splice on the copy's text, so a long text isn't sent whole on each key.
+    if (s.ins.length <= 8000) Object.assign(t, { at: s.at, del: s.del, ins: s.ins, len: copy.length })
+  }
+  return t
+}
+
+export { PresenceLayer }

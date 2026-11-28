@@ -370,6 +370,67 @@ or code from an agent is ever run.** A custom block is data only.
   side; each one's agent builds on it through its own Toru
   (`board_share_demo_test.go`).
 
+### Who's at a shared board (built, whiteboard#65)
+
+On a shared board everyone with it open sees the others live, as in Figma
+or FigJam: each person's pointer, what they have selected, and what they
+type, in that person's colour with their name.
+
+- **Cursors.** An arrow in the person's colour with their name, where they
+  point on the board (sent in board units, so it lands on the same spot at
+  any pan and zoom), eased toward each update so it glides. It hides when
+  their pointer leaves their board window or they close the board, and
+  fades out after 8 s without moving. A colour comes from the person's
+  room id; two people on one screen never share one (the next free colour).
+- **Selections.** What someone has selected shows to the others as an
+  outline in their colour with their name on it.
+- **Typing.** While someone types in a sticky, a block's text (a card's
+  title or notes, a frame's name, any text field in a block) or a text
+  label with the text tool, the others see the letters appear as they type,
+  with that person's coloured caret and name. A block's text travels as a
+  splice on the board's copy of it, so a long text isn't sent whole on each
+  key; a label being typed, which isn't on the board yet, travels whole with
+  its place, size and colour.
+- **Two people in one text.** A typed change says which text it was typed
+  on (`textBase` on the op). The board's owner merges what it changed with
+  what changed since (`internal/board/textmerge.go`, `Merge3`; the window
+  has the same merge in `text-merge.ts`), so both people keep every letter.
+  Each window also lays a change that lands under the person's typing over
+  what they typed (`LiveBoard.rebase`) and keeps the caret by their letters.
+  Changes in different places of one text keep each person's words whole;
+  two people typing at the very same spot at once can interleave their
+  letters, never lose them. Another person's letters shown in a block are
+  never sent as this window's change (a move or recolour of that block
+  sends the board's text).
+- **How it travels.** The window (`PresenceLayer.tsx`, `presence.ts`) sends
+  its person's presence to Go's `ShareService.Presence`
+  (`internal/boardshare/presence.go`) as an opaque JSON body (whiteboard#66's
+  cursor chat adds `message`, which the layer shows under the name). Go
+  sends it to the room as a `here` message beside the board's changes, at
+  most 30 a second for the whole Toru, newest wins, skipping the queue
+  changes wait in; the window also sends at most 30 a second, only when
+  something changed, and again every 2.5 s. Each `here` has a count, so a
+  late one is dropped. Others' Torus hand it to their window for that board
+  (`board:presence`), naming the sender from the room, and only from the
+  board's owner or someone whose hello says they joined it. A window not
+  heard from for 9 s, or that says it closed, is gone.
+- **Never saved.** Presence never goes through the store: not in the board
+  file, the undo history or an export (`TestPresenceCap` checks the board's
+  files byte for byte and its revs).
+- **Checks:** `go test ./internal/boardshare -run Presence` and `go test
+  ./internal/board -run 'Merge|TypedOps'`; `bun run test:presence` (the
+  window's parts); `bun run test:presence-live` (two Torus in one room,
+  each window in headless Edge or Chrome, driven by synthetic events in the
+  page: cursors, glide, hiding, fading, selections, typing, two people in one
+  sticky, labels, closing, each seen from the other);
+  `bun scripts/presence-live.ts --toru` runs the same on two real Toru
+  copies (`build/bin/toru.exe` started twice with `TORU_PROFILE`,
+  `TORU_TEST_QUIET=1` and `--mute-audio`, hidden windows, the real room).
+- **Demo:** `cd frontend && bun x vite --mode presence-demo --port 47806`,
+  then `/presence-demo.html`: Stephen's and Blake's Torus side by side, each
+  person's pointer, selection and typing played in their own window and
+  shown in the other's.
+
 ## 3. Export formats
 
 | Format | How it is made | For |

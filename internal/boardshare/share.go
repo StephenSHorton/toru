@@ -201,6 +201,8 @@ type ShareService struct {
 	ended    map[string]time.Time // host + "/" + token of shares that ended
 	emit     func(name string, data any)
 	pics     pictures
+	pres     presenceOut // this Toru's presence, waiting for the cap (presence.go)
+	presIn   presenceIn  // presence heard, under mu
 
 	in   chan incoming
 	out  chan outgoing
@@ -252,7 +254,10 @@ func New(store *board.Store) *ShareService {
 		sentImgs: map[string]bool{},
 		helloSeq: map[string]int64{},
 		// Counted from the clock, so a Toru that restarts still counts up.
-		seq:   time.Now().UnixNano(),
+		seq: time.Now().UnixNano(),
+		// Presence too, in microseconds: windows compare it as a JS number,
+		// exact to 2^53, which nanoseconds pass.
+		pres:  presenceOut{seq: time.Now().UnixMicro()},
 		ended: map[string]time.Time{},
 		pics:  boardPictures,
 		in:    make(chan incoming, queueLen),
@@ -292,6 +297,10 @@ func (s *ShareService) Stop() {
 //
 //wails:ignore
 func (s *ShareService) Receive(from string, body json.RawMessage) {
+	if isHere(body) {
+		s.onHere(from, body)
+		return
+	}
 	select {
 	case s.in <- incoming{from, append(json.RawMessage(nil), body...)}:
 	default:
@@ -1047,6 +1056,7 @@ func (s *ShareService) onHello(from string, m message) {
 			}
 		}
 	}
+	gone := s.heardJoinedLocked(from, m.Joined)
 	for _, j := range m.Joined {
 		if j.Host != self {
 			continue
@@ -1088,6 +1098,7 @@ func (s *ShareService) onHello(from string, m message) {
 		s.store.SetRemote(mi.local, nil)
 		s.reset(mi.local)
 	}
+	s.emitGone(gone)
 	for _, k := range snaps {
 		s.send(k.host, message{T: tJoin, Board: k.board})
 	}

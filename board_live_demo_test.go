@@ -260,6 +260,11 @@ func (h *opHub) send(id string, op board.Op) {
 	if err != nil {
 		return
 	}
+	h.push(id, data)
+}
+
+// push sends one event to the windows watching board id.
+func (h *opHub) push(id string, data []byte) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for ch, b := range h.subs {

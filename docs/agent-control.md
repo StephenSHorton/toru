@@ -281,7 +281,10 @@ beside the installed one (its own single-instance lock and agent pipe;
 `TORU_BROWSER_ARGS` (only read with a profile) can give it a fake
 microphone: `--use-fake-device-for-media-stream
 --use-fake-ui-for-media-stream --use-file-for-fake-audio-capture=x.wav`.
-Always add `--mute-audio` so a test call makes no sound.
+Always add `--mute-audio` so a test call makes no sound. A test that
+drives a copy on a PC someone is using adds `TORU_TEST_QUIET=1` (read only
+with a profile): no home window, no global hotkeys, no update check, and
+board windows open hidden, so it never takes focus or a key.
 
 ## Work split (cards under #1)
 
