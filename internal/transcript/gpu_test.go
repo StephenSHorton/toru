@@ -86,7 +86,7 @@ var rtx = GPU{Name: "NVIDIA GeForce RTX 5080", Driver: "621.40"}
 
 func transcribeWith(t *testing.T, e *Engine) string {
 	t.Helper()
-	text, err := e.Transcribe(context.Background(), make([]int16, SampleRate))
+	text, err := e.Transcribe(context.Background(), make([]int16, SampleRate), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,5 +189,94 @@ func TestVoiceDetectorFetchedOnceOnStart(t *testing.T) {
 	e.fetchVAD = func(context.Context) error { return os.WriteFile(e.vadPath(), []byte("x"), 0o644) }
 	if got := transcribeWith(t, e); got != "cpu+vad" {
 		t.Fatalf("after fetching: %q", got)
+	}
+}
+
+// TestLanguageIsFixed: whisper starts in the chosen language, English by
+// default, never "auto" unless chosen, on the CPU build and the GPU build
+// alike; each request names it too; a new choice restarts the server in it.
+func TestLanguageIsFixed(t *testing.T) {
+	read := func(dir, name string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	for _, c := range []struct {
+		name string
+		gpu  GPU
+		mode string
+	}{{"cpu", GPU{}, ""}, {"gpu", rtx, "gpu"}} {
+		t.Run(c.name, func(t *testing.T) {
+			e := fakeEngine(t, c.gpu, c.mode)
+			dir := e.binDir()
+			if c.mode != "" {
+				dir = e.gpuDir()
+			}
+			if st := e.Status(); st.Language != "en" {
+				t.Errorf("status language before any line: %q, want en", st.Language)
+			}
+			for _, step := range []struct{ asked, want string }{
+				{"", "en"}, {"bogus", "en"}, {"de", "de"}, {"auto", "auto"}, {"en", "en"},
+			} {
+				if _, err := e.Transcribe(context.Background(), make([]int16, SampleRate), step.asked); err != nil {
+					t.Fatal(err)
+				}
+				if got := read(dir, "started-lang"); got != step.want {
+					t.Errorf("asked %q: started with -l %q, want %q", step.asked, got, step.want)
+				}
+				if got := read(dir, "asked-lang"); got != step.want {
+					t.Errorf("asked %q: request language %q, want %q", step.asked, got, step.want)
+				}
+				if got := e.Status().Device; (got == DeviceGPU) != (c.mode != "") {
+					t.Errorf("ran on %s", got)
+				}
+			}
+		})
+	}
+}
+
+// TestWarm: warming starts the server and runs one silent request with the
+// voice detector off (so the model, and a cold GPU build's compile, runs),
+// once per server start; a real line marks it warm too.
+func TestWarm(t *testing.T) {
+	asked := func(e *Engine) []string {
+		t.Helper()
+		raw, _ := os.ReadFile(filepath.Join(e.gpuDir(), "asked-vad"))
+		if len(raw) == 0 {
+			return nil
+		}
+		return strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	}
+	e := fakeEngine(t, rtx, "gpu")
+	if e.Warmed() {
+		t.Fatal("warm before it started")
+	}
+	e.Warm("en")
+	if !e.Warmed() || !e.Status().Running || e.Status().Device != DeviceGPU {
+		t.Fatalf("after Warm: warmed=%v status %+v", e.Warmed(), e.Status())
+	}
+	if got := asked(e); len(got) != 1 || got[0] != "false" {
+		t.Fatalf("warm-up requests %q, want one with vad=false", got)
+	}
+	e.Warm("en") // already warm: no second request
+	if got := asked(e); len(got) != 1 {
+		t.Fatalf("warmed twice: %q", got)
+	}
+	e.Stop()
+	if e.Warmed() {
+		t.Fatal("still warm after Stop")
+	}
+	// A real line after a start marks it warm, so a later Warm adds nothing.
+	_ = transcribeWith(t, e)
+	if !e.Warmed() {
+		t.Fatal("not warm after a line")
+	}
+	n := len(asked(e))
+	e.Warm("en")
+	if got := asked(e); len(got) != n {
+		t.Fatalf("warmed after a line: %q", got)
 	}
 }

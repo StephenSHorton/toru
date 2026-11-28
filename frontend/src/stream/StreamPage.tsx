@@ -38,7 +38,7 @@ import { ExportService, LanService, LanState, StreamService, StreamSettings, Str
 import type { LanPeer, StreamLiveInfo, StreamMember, StreamMonitor } from "@/lib/api";
 import { errText } from "@/transfer/useTransfer";
 import { cn } from "@/lib/utils";
-import { TranscribeBar, TranscribeButton, TranscriptsCard } from "@/stream/Transcripts";
+import { TranscribeBar, TranscribeButton, TranscribeLanguage, TranscriptsCard } from "@/stream/Transcripts";
 
 // Stream — Toru's own screen sharing. A room is a reusable code friends join;
 // anyone in it can go live and the others watch in a Toru window. The picture
@@ -748,6 +748,7 @@ function CallCard({
             </Button>
           )}
           <TranscribeButton state={state} onState={onState} onError={onError} />
+          <TranscribeLanguage state={state} onState={onState} onError={onError} />
           <div className="flex-1" />
           <Button variant="destructive" disabled={busy} onClick={onLeave}>
             <PhoneOff />

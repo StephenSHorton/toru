@@ -87,7 +87,7 @@ func TestEnginePhases(t *testing.T) {
 	if st := e.Status(); st.Phase != PhaseMissing || st.Total != DownloadBytes || st.Threads < 1 || st.Threads > 4 {
 		t.Fatalf("status %+v", st)
 	}
-	if _, err := e.Transcribe(context.Background(), make([]int16, 16000)); err == nil {
+	if _, err := e.Transcribe(context.Background(), make([]int16, 16000), ""); err == nil {
 		t.Error("transcribed with no model")
 	}
 	_ = os.MkdirAll(e.binDir(), 0o755)
@@ -133,7 +133,7 @@ func TestWhisperLive(t *testing.T) {
 		}
 	}
 	defer e.Stop()
-	text, err := e.Transcribe(context.Background(), pcm)
+	text, err := e.Transcribe(context.Background(), pcm, "")
 	if err != nil {
 		t.Fatal(err)
 	}

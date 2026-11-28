@@ -192,6 +192,41 @@ export class Entry {
 }
 
 /**
+ * Language is one language the speech model knows.
+ */
+export class Language {
+    /**
+     * whisper's code ("en"), or LanguageAuto
+     */
+    "code": string;
+
+    /**
+     * in English ("German")
+     */
+    "name": string;
+
+    /** Creates a new Language instance. */
+    constructor($$source: Partial<Language> = {}) {
+        if (!("code" in $$source)) {
+            this["code"] = "";
+        }
+        if (!("name" in $$source)) {
+            this["name"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new Language instance from a string or object.
+     */
+    static createFrom($$source: any = {}): Language {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new Language($$parsedSource as Partial<Language>);
+    }
+}
+
+/**
  * Line is an entry as Read returns it: in time order, with its place.
  */
 export class Line {

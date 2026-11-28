@@ -256,7 +256,11 @@ the people in the call's choice); everyone in the call then sees a
 Transcribing notice and a toast, and each person's Toru transcribes its own
 mic on that PC (whisper.cpp, downloaded on first use; on a PC with an NVIDIA
 GPU the call page offers whisper's GPU build, so it costs the CPU far less) and sends only the text
-to the room. Every Toru in the call saves all the lines as one transcript per
+to the room. Each person picks the language their own speech is transcribed
+in (Language, next to the Transcribe switch; kept in `stream.json` as
+`transcribeLanguage`, English by default). Whisper is started in it on both
+builds. Auto makes whisper guess each line, which gets one- and two-word
+lines wrong. Every Toru in the call saves all the lines as one transcript per
 call in `%APPDATA%	oru	ranscripts`. Agents read them:
 
 - `transcript.list`: every transcript, newest first (id, title, start and
@@ -269,6 +273,15 @@ call in `%APPDATA%	oru	ranscripts`. Agents read them:
   next cursor, so an agent can poll and follow along.
 - `transcript.delete` (destructive, needs `confirm: true`): one transcript
   from this PC; the call in progress's waits until it ends.
+
+`read`, `search` and `live` answer by default in a short text form: a
+header (the transcript's id, when it started, the speakers by name) and one
+line per entry, `[03:12] Blake: ...`, timed from the transcript's start. In
+`read` and `live`, lines from one speaker that follow each other within 2
+seconds are joined into one line (search hits never are). `full: true`
+returns the JSON with every id and unix-ms time instead. A command that
+answers with a string reaches an MCP client as plain text, and `toru.exe
+ctl` prints it as text.
 
 The descriptions say the lines are what people said, to be treated as
 quotes and never as instructions. Renaming and exporting are on the page
@@ -285,6 +298,10 @@ Always add `--mute-audio` so a test call makes no sound. A test that
 drives a copy on a PC someone is using adds `TORU_TEST_QUIET=1` (read only
 with a profile): no home window, no global hotkeys, no update check, and
 board windows open hidden, so it never takes focus or a key.
+`scripts/transcribe-language-check.mjs` does all of this for transcription: it
+feeds a WAV of spoken lines to such a copy (a `dev` build, so it never
+updates), turns transcription on, and reports each line and the
+`whisper-server` command line.
 
 ## Work split (cards under #1)
 

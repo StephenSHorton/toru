@@ -1,7 +1,11 @@
 package stream
 
 import (
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -154,4 +158,75 @@ func TestCleanText(t *testing.T) {
 			t.Errorf("cleanText(%q) = %q, want %q", in, got, want)
 		}
 	}
+}
+
+// TestColdStartQueuesMore: while whisper is still starting (its first run
+// on a cold GPU build can take half a minute or more), the speech said
+// meanwhile waits in the queue instead of being dropped after maxQueued.
+func TestColdStartQueuesMore(t *testing.T) {
+	s, _ := newTranscribeService(t)
+	root := downloadedRoot(t)
+	engine := transcript.NewEngineAt(root, nil)
+	if !engine.Ready() || engine.Warmed() {
+		t.Fatalf("engine ready=%v warmed=%v, want ready and cold", engine.Ready(), engine.Warmed())
+	}
+	q := make(chan segment, maxColdQueued) // nothing reads it: whisper is "starting"
+	s.mu.Lock()
+	s.tx.engine, s.tx.queue = engine, q
+	s.tx.cur = txBody{On: true, Rev: 1, By: "Alice"}
+	s.mu.Unlock()
+	pcm := speechSample(t)
+	b := make([]byte, 2*len(pcm))
+	for i, v := range pcm {
+		binary.LittleEndian.PutUint16(b[2*i:], uint16(v))
+	}
+	enc := base64.StdEncoding.EncodeToString(b)
+	for i := 0; i < maxColdQueued+3; i++ {
+		if err := s.TranscribeSegment(int64(i), int64(i+1), enc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(q); n != maxColdQueued {
+		t.Fatalf("queued %d segments while cold, want %d (more than the warm limit %d)", n, maxColdQueued, maxQueued)
+	}
+
+	// Whisper is up now, but the cold start's backlog (above the warm
+	// limit) isn't done: a new segment still gets in, not dropped.
+	s.mu.Lock()
+	s.tx.engine = transcript.NewWarmedEngineAt(root, nil)
+	s.mu.Unlock()
+	for range maxColdQueued - 10 {
+		<-q
+		s.tx.pending.Done()
+	}
+	if err := s.TranscribeSegment(100, 101, enc); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(q); n != 11 {
+		t.Fatalf("queue %d after the engine warmed with a backlog, want 11 (none dropped)", n)
+	}
+	// Once the backlog has drained the warm limit applies again.
+	s.tx.backlog.Store(false)
+	for len(q) > 0 {
+		<-q
+		s.tx.pending.Done()
+	}
+	for i := range maxQueued + 2 {
+		_ = s.TranscribeSegment(int64(200+i), int64(201+i), enc)
+	}
+	if n := len(q); n != maxQueued {
+		t.Fatalf("queue %d once warm, want %d", n, maxQueued)
+	}
+}
+
+// downloadedRoot is a whisper folder the engine sees as downloaded (it is
+// never started here).
+func downloadedRoot(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	for _, p := range []string{filepath.Join(root, "b5907", "whisper-server.exe"), filepath.Join(root, "models", "ggml-base-q5_1.bin")} {
+		_ = os.MkdirAll(filepath.Dir(p), 0o755)
+		_ = os.WriteFile(p, []byte("x"), 0o644)
+	}
+	return root
 }

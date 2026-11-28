@@ -63,6 +63,7 @@
 //   StreamService.ICEServers(): Promise<StreamICEServer[]>  (STUN + TURN with fresh credentials; ask before each RTCPeerConnection)
 //   StreamService.SetPeerVolume(peer, pct 0..200) -> StreamState  (per-person call volume; call.volumes)
 //   StreamService.SetTranscribe(on) / DownloadSpeechModel -> StreamState  (call.transcribe; "transcript:entry" per new line)
+//   StreamService.SetTranscribeLanguage(code) -> StreamState / SpeechLanguages() -> SpeechLanguage[]  (our own mic's language; call.transcribe.language)
 //   StreamService.TranscribeSegment(at, end, pcm16 base64)  (call window: one stretch of our own speech, 16 kHz mono)
 //   TranscriptService.List / Open(id) / Rename(id, title) / Delete(id) / Copy(id) / Export(id, "md"|"txt")
 //   LanService.GetState / Enable / Disable / SetPolicy(allowServices, mdns) / Setup / Uninstall -> LanState  ("lan:state")
@@ -104,6 +105,7 @@ import {
   Line as TranscriptLine,
   Entry as TranscriptEntryLine,
   EngineStatus as SpeechEngineStatus,
+  Language as SpeechLanguage,
 } from "../../bindings/github.com/StephenSHorton/toru/internal/transcript/models.js";
 import * as WhiteboardsService from "../../bindings/github.com/StephenSHorton/toru/whiteboardsservice.js";
 import { Summary as BoardSummary } from "../../bindings/github.com/StephenSHorton/toru/internal/board/models.js";
@@ -242,5 +244,6 @@ export {
   TranscriptLine,
   TranscriptEntryLine,
   SpeechEngineStatus,
+  SpeechLanguage,
 };
 export type { CaptureItem };

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	toast "github.com/StephenSHorton/go-toast"
@@ -46,11 +47,18 @@ const EventTranscriptEntry = "transcript:entry"
 const lateLineGrace = 20 * time.Second
 
 // Segments the call window sends: at most this long (it cuts longer ones),
-// at least this long, and at most this many waiting.
+// at least this long, and at most this many waiting (maxColdQueued while
+// whisper is still starting: its first run on the GPU build with an empty
+// CUDA compile cache takes half a minute or more, and the speech said
+// meanwhile waits for it instead of being dropped).
 const (
-	maxSegment   = 30 * time.Second
-	minSegment   = 300 * time.Millisecond
-	maxQueued    = 6
+	maxSegment    = 30 * time.Second
+	minSegment    = 300 * time.Millisecond
+	maxQueued     = 6
+	maxColdQueued = 32
+	// coldWithin is how long a segment may take while whisper is still
+	// starting (the engine's own warm-up limit, plus a segment's time).
+	coldWithin   = 3 * time.Minute
 	finishWithin = 15 * time.Second // hanging up waits this long for lines still being transcribed
 )
 
@@ -76,6 +84,7 @@ type TranscribeState struct {
 	Transcript string                  `json:"transcript"` // the id this call's lines are saved under, "" before any
 	Engine     transcript.EngineStatus `json:"engine"`     // this PC's speech model
 	Mine       bool                    `json:"mine"`       // our own speech is being transcribed now
+	Language   string                  `json:"language"`   // what our own speech is transcribed in (Settings.TranscribeLanguage)
 }
 
 // TranscriptEntry is one new entry of the call's transcript.
@@ -96,6 +105,10 @@ type txState struct {
 	stopAt  time.Time // when it last turned off
 	queue   chan segment
 	pending sync.WaitGroup
+	// backlog: segments queued while whisper was still starting may not
+	// all be done yet, so the queue keeps its cold-start size
+	// (maxColdQueued) until it is empty again.
+	backlog atomic.Bool
 	store   *transcript.Store
 	engine  *transcript.Engine
 	notify  func(toast.Note) // toast.Post; tests swap it
@@ -113,7 +126,7 @@ func (s *StreamService) setTranscripts(store *transcript.Store, engine *transcri
 	s.mu.Lock()
 	s.tx.store, s.tx.engine = store, engine
 	if s.tx.queue == nil {
-		s.tx.queue = make(chan segment, maxQueued)
+		s.tx.queue = make(chan segment, maxColdQueued)
 		go s.transcribeLoop(s.tx.queue)
 	}
 	s.mu.Unlock()
@@ -150,6 +163,29 @@ func (s *StreamService) SetTranscribe(on bool) (State, error) {
 	_ = s.send("", msgTx, b)
 	s.announce()
 	return s.GetState(), nil
+}
+
+// SetTranscribeLanguage sets the language this person's own speech is
+// transcribed in (a whisper code, or "auto" to guess each line), kept in
+// this PC's call settings. It applies from the next line on.
+func (s *StreamService) SetTranscribeLanguage(lang string) State {
+	s.mu.Lock()
+	next := s.settings
+	next.TranscribeLanguage = lang
+	s.settings = Normalize(next)
+	settings := s.settings
+	s.mu.Unlock()
+	if err := saveSettings(settings); err != nil {
+		logf("save settings: %v", err)
+	}
+	s.emitState()
+	return s.GetState()
+}
+
+// SpeechLanguages is what the Language setting offers: English, Auto, then
+// the speech model's other languages by name.
+func (s *StreamService) SpeechLanguages() []transcript.Language {
+	return transcript.Languages()
 }
 
 // DownloadSpeechModel downloads this PC's speech model (whisper), so its
@@ -210,6 +246,7 @@ func (s *StreamService) applyTx(b txBody, from string, mine bool) {
 		if _, err := store.Begin(self, time.Now()); err != nil {
 			logf("transcript: %v", err)
 		}
+		s.warmEngine()
 	}
 	kind := transcript.KindStopped
 	if b.On {
@@ -218,6 +255,27 @@ func (s *StreamService) applyTx(b txBody, from string, mine bool) {
 	store.Add(transcript.Entry{Kind: kind, At: b.Rev, Speaker: cur.By, SpeakerID: from, ID: "tx-" + strconv.FormatInt(b.Rev, 10)})
 	s.txToast(cur, mine)
 	s.emitState()
+}
+
+// warmEngine starts whisper in the background as transcription turns on,
+// before anyone's speech reaches it, so its slow first run (the GPU
+// build's one-time compile) isn't spent on someone's first sentence.
+func (s *StreamService) warmEngine() {
+	s.mu.Lock()
+	engine, lang := s.tx.engine, s.settings.TranscribeLanguage
+	s.mu.Unlock()
+	if engine == nil || !engine.Ready() {
+		return
+	}
+	go func() {
+		engine.Warm(lang)
+		s.mu.Lock()
+		left := !s.inCall
+		s.mu.Unlock()
+		if left {
+			engine.Stop() // hung up while it started: don't leave it running
+		}
+	}()
 }
 
 func (s *StreamService) txToast(b txBody, mine bool) {
@@ -311,7 +369,8 @@ func (s *StreamService) txLeft() {
 // (unix ms). It is transcribed in the background and sent to the room.
 func (s *StreamService) TranscribeSegment(at, end int64, pcm string) error {
 	s.mu.Lock()
-	ok := s.inCall && s.tx.cur.On && !s.muted && !s.deafened && s.tx.engine != nil && s.tx.engine.Ready()
+	engine := s.tx.engine
+	ok := s.inCall && s.tx.cur.On && !s.muted && !s.deafened && engine != nil && engine.Ready()
 	q := s.tx.queue
 	s.mu.Unlock()
 	if !ok || q == nil {
@@ -321,7 +380,22 @@ func (s *StreamService) TranscribeSegment(at, end int64, pcm string) error {
 	if err != nil || !keep {
 		return err
 	}
+	// While whisper is still starting the queue holds more: what was said
+	// meanwhile is transcribed once it is up.
+	// That holds until the backlog from the cold start has drained.
+	limit := maxQueued
+	if !engine.Warmed() {
+		s.tx.backlog.Store(true)
+	}
+	if s.tx.backlog.Load() {
+		limit = maxColdQueued
+	}
 	s.tx.pending.Add(1)
+	if len(q) >= limit {
+		s.tx.pending.Done()
+		logf("transcribe: falling behind, dropped a segment")
+		return nil
+	}
 	select {
 	case q <- seg:
 	default:
@@ -364,19 +438,26 @@ func (s *StreamService) transcribeLoop(q chan segment) {
 	for seg := range q {
 		s.transcribeOne(seg)
 		s.tx.pending.Done()
+		if len(q) == 0 {
+			s.tx.backlog.Store(false)
+		}
 	}
 }
 
 func (s *StreamService) transcribeOne(seg segment) {
 	s.mu.Lock()
-	engine, store, name, self := s.tx.engine, s.tx.store, s.nameLocked(), s.self
+	engine, store, name, self, lang := s.tx.engine, s.tx.store, s.nameLocked(), s.self, s.settings.TranscribeLanguage
 	s.mu.Unlock()
 	if engine == nil || store == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	within := 90 * time.Second
+	if !engine.Warmed() {
+		within = coldWithin // it may wait for whisper's first run
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), within)
 	defer cancel()
-	text, err := engine.Transcribe(ctx, seg.pcm)
+	text, err := engine.Transcribe(ctx, seg.pcm, lang)
 	if err != nil {
 		logf("transcribe: %v", err)
 		return
@@ -477,7 +558,7 @@ func clipID(id string) string {
 
 // transcribeStateLocked builds TranscribeState; s.mu held.
 func (s *StreamService) transcribeStateLocked() TranscribeState {
-	st := TranscribeState{On: s.inCall && s.tx.cur.On, By: s.tx.cur.By, Since: s.tx.cur.Rev}
+	st := TranscribeState{On: s.inCall && s.tx.cur.On, By: s.tx.cur.By, Since: s.tx.cur.Rev, Language: s.settings.TranscribeLanguage}
 	if s.tx.engine != nil {
 		st.Engine = s.tx.engine.Status()
 	} else {
