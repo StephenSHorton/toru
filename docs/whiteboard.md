@@ -1393,6 +1393,114 @@ library browsers and the main window use them.
   disabled tile) and finds every computed property of each element and its
   descendants the same before and after.
 
+### The wheel zooms, smoothly (whiteboard#62)
+
+The plain mouse wheel zooms toward the cursor, as Miro's does, and the zoom
+glides instead of jumping a step a notch. `frontend/src/whiteboard/wheel-zoom.ts`
+is the board root's wheel handler, in place of UI SDK's `viewport.wheel`
+(which pans unless Ctrl is held).
+
+| Input | What it does now | Before |
+| --- | --- | --- |
+| Wheel up or down | Zooms in or out at the cursor, 1.22× a notch (100 px), gliding | Panned up and down |
+| Ctrl and the wheel | The same as the plain wheel: 1.22× a notch, gliding | Zoomed 1.65× a notch, in one jump |
+| Touchpad pinch (reaches the page as Ctrl and small wheel steps) | Zooms with the fingers: each step is 100 × the log of the fingers' scale, eased over a few frames | Zoomed with the fingers, at once |
+| Shift and the wheel | Pans sideways, at once | Panned sideways where Chromium sends it as `deltaX` (a real wheel on Windows), else up and down |
+| A sideways wheel (tilt wheel), or a touchpad moved mostly sideways | Pans sideways, at once | Panned sideways |
+| Touchpad two-finger scroll up or down | Zooms, like the wheel | Panned up and down |
+
+**Why a touchpad's two-finger scroll zooms.** Windows sends it to WebView2 as
+ordinary wheel events. Nothing on them tells them apart from a
+high-resolution mouse wheel's: no flag, the same `deltaMode`, the same small
+steps. So two fingers up and down zoom at the cursor, smoothly, since the small
+steps add up the same way. The dominant axis of each event decides: mostly
+sideways pans sideways, mostly up or down zooms. Panning with a touchpad is now a
+drag on empty space, two fingers sideways, or Shift and two fingers. Miro gives a choice between mouse and
+touchpad for this; that switch isn't built.
+
+**How it glides.** Each wheel event moves a target zoom, kept as a
+logarithm so a notch in and a notch out cancel. Each animation frame, the
+zoom closes the same share of the gap to the target per millisecond (a
+40 ms time constant: 95% of a notch within about 120 ms, about 30 frames at
+238 Hz). Each frame zooms at the latest cursor point, through `zoomTo`, so the
+board point under the cursor stays under it while it glides, and also after
+the cursor moves.
+
+- **No overshoot.** The easing only ever closes the gap, so it never passes
+  the target. The target stays within 10%–400%, so spinning past a bound builds
+  up nothing: one notch back moves at once.
+- **Fast spins build up.** Notches during a glide add to its target. The
+  target runs at most 4× ahead of the zoom on screen, so a frantic spin
+  stops soon after the wheel does.
+- **Small steps** (high-resolution wheels, touchpads) add up the same way:
+  20 steps of 5 px reach the same 1.22× as one notch, in moves of under 0.4%
+  a frame.
+- **Something else wins.** If Fit, a zoom key or an agent changes the zoom
+  during a glide, the glide stops there. A pan during a glide (a drag, or
+  whiteboard#60's middle drag) is kept.
+- One wheel event moves the zoom by at most a notch, so a Ctrl notch (whose
+  pixels count 5× for the pinch's sake) zooms as much as a plain one.
+
+**Checked by** `bun run test:wheel-zoom` (`scripts/wheel-zoom-check.ts`, the
+glide frame by frame on a 238 Hz clock of its own, 29 checks),
+`bun run test:board` (the wheel on the mounted board in happy-dom), and
+`bun scripts/board-wheel-live.ts --cdp 9339 --url <build> --board <copy>`. That last one runs the same wheel
+events inside the real page in WebView2 (Chromium 157), sent over the DevTools
+protocol, with the camera read from the world element every frame, 20 checks. A notch glided over 46 frames at
+238 Hz. The board point under the cursor strayed at most 0.004 px. Six notches
+12 ms apart built up to 3.32× with no frame past the end. 5 px steps moved
+under 0.4% a frame. Ctrl zoomed and Shift panned only sideways. A Shift wheel sent over the protocol reaches the page as `deltaY`
+with `shiftKey`, while Chromium turns a real one on Windows into `deltaX`:
+both pan sideways.
+
+**Frames** (`bun scripts/board-perf.ts --cdp 9339 --url <build> --board <copy>
+--runs 3 --no-profile --theme light|dark`), in WebView2 on DESKTOP-STEPHEN on
+2026-11-28, with the ultrawide on at 238 Hz (4.20 ms a frame; two intervals are 8.4 ms). The
+`board-perf-host` window, 1384×861 at 1×. Production builds of `board-perf.html`:
+`main` at whiteboard#58 (`2f91274`) and this change. The same Boxes Inc copy
+(63 blocks, 15 links, 15 ink strokes). CPU at 66–100%, from other work on the
+computer. The actions in `board-perf.ts` are new or changed here:
+
+- `zoom`: the plain wheel, a notch every 40 ms, six in then six out
+- `spin`: fast spins of eight notches 12 ms apart
+- `fine`: 5 px steps every 8 ms
+- `pinch`: Ctrl and 4 px steps every 8 ms
+- `scroll`: Shift and the wheel
+
+| Action | Build | Light | Dark |
+| --- | --- | --- | --- |
+| Wheel notches (`zoom`) | This change | 237 fps, p99 8.3 ms, worst 12.5 ms, 1 of 2,005 frames over 2 intervals | 235 fps, p99 8.3 ms, worst 37.6 ms, 5 of 2,008 |
+| Fast spins (`spin`) | This change | 236 fps, p99 8.3 ms, worst 12.5 ms, 2 of 2,133 | 237 fps, p99 8.3 ms, worst 8.5 ms, 0 of 2,168 |
+| Small steps (`fine`) | This change | 236 fps, p99 8.3 ms, worst 8.5 ms, 0 of 1,992 | 233 fps, p99 8.4 ms, worst 12.4 ms, 2 of 1,970 |
+| Pinch (`pinch`) | This change | 237 fps, p99 8.3 ms, worst 16.7 ms, 2 of 1,998 | 236 fps, p99 8.3 ms, worst 16.7 ms, 5 of 1,997 |
+| Pinch (`pinch`) | `main` | 239 fps, p99 4.3 ms, worst 25.1 ms, 1 of 2,014 | 240 fps, p99 4.4 ms, worst 8.4 ms, 0 of 2,019 |
+| Shift and the wheel (`scroll`) | This change | 239 fps, p99 4.3 ms, worst 8.4 ms, 0 of 2,014 | 238 fps, p99 4.3 ms, worst 12.6 ms, 3 of 2,008 |
+| No input (`idle`) | This change | 240 fps, worst 4.5 ms, 0 of 2,033 | |
+
+The median frame is 4.20 ms in every row: one refresh. 98.6–99.0% of the
+glide's frames fit in one interval and 99.75–100% in two.
+
+The few frames over two came and went with the computer's load. In
+five pinch runs each, taken one after another, `main` had 6 of 3,364 frames
+over 2 intervals and this change 2 of 3,330, then 6 of 3,333. So these runs
+don't separate the builds, and the cause is not the glide.
+
+A glide zooms on every frame, where `main`'s Ctrl and the wheel jumped once
+an event: about 1,200 zoom frames in 5 s of notches, against about 125. Per
+zoom frame it does the same work: about 0.7 ms of script (UI SDK writing the
+world's transform and the dot grid), 0.15 ms of style and 0.1 ms of layout
+(the zoom percentage), then paint.
+
+Traced (`Tracing` over the DevTools protocol, 5 s of notches every 40 ms),
+the longest main-thread tasks were 6–8.4 ms frames, almost all in Blink's
+paint: cull rects, paint and layerizing the scaled world. That is the cost of a
+zoom step on a full board on `main` too.
+
+Making the world its own compositor layer while it zooms
+(`will-change: transform`) would take that paint off the main thread. But
+Chromium then draws the layer at a fixed scale, so text would blur until the
+zoom ends. That's a change to how zooming looks, left for a card of its own.
+
 ## 6. Build, split into cards
 
 In order. Cards 1 and 2 start when this plan is done; the rest wait on the
