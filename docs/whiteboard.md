@@ -1473,6 +1473,35 @@ both builds drop frames and vary run to run: pan 67–87 fps on `main`, 88–103
 on this change; zoom 153–156 and 159–185. Painting four layers of dots
 instead of one costs nothing these runs can see.
 
+### Middle-drag and Space pan, like Figma, tldraw and Miro (whiteboard#60)
+
+- **What was wrong.** A middle press on a block did nothing the board
+  handled, so the browser's default ran: it focused the block, and the
+  block's focus handler (which pans to show a block focused from the
+  keyboard) moved the camera to it. Lines and ports stopped the press too.
+  Holding Space toggled the focused block's selection on every key repeat.
+- **Middle press** (`bindPan` in `board.ts`): taken in the window's capture
+  phase, before any block, line, port or tool sees it, when it lands on the
+  board's world, a surface over it, or the board. It pans from where it was
+  pressed with the grabbing cursor, and its defaults (focus, autoscroll,
+  auxclick) are stopped, so nothing is focused, selected, moved or drawn,
+  and a block being edited keeps editing. Presses on the toolbars and
+  panels over the board are left alone.
+- **Space** shows the board's `hand` part, an element always in the page
+  (putting one in restyles the board) and hidden until Space is held. It lies
+  over the tool and pen surfaces with a grab cursor, and a left drag on it
+  pans. The tool itself never changes, so letting go puts it back; key
+  repeat and the release leave the selection alone. A tap of Space on a
+  focused block (let go with no repeat and no press) still selects it, now
+  on the release. The window losing focus drops the hand.
+- **Space stays a space** in any text field, while a block's text is being
+  edited, and on buttons and other controls (a tick in a block, the zoom
+  buttons), which keep Space as their press.
+- **Checks:** `bun run test:pan` (happy-dom, synthetic events) and
+  `bun run test:pan-live` (board-perf.html in headless Edge or Chrome,
+  driven by the DevTools protocol's mouse and key input, so the browser's
+  own focus, autoscroll and typing run; nothing shows on screen).
+
 ## 6. Build, split into cards
 
 In order. Cards 1 and 2 start when this plan is done; the rest wait on the

@@ -295,6 +295,8 @@ await none();
 for (const id of ["s1", "s2", "c1"]) {
   block(id).focus();
   key(block(id), " ");
+  // A tap of Space selects when it's let go: held, it's the hand (whiteboard#60).
+  block(id).dispatchEvent(new KeyboardEvent("keyup", { key: " ", bubbles: true, cancelable: true }));
   await settle();
 }
 await settle();
