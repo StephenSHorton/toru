@@ -1525,9 +1525,96 @@ paint: cull rects, paint and layerizing the scaled world. That is the cost of a
 zoom step on a full board on `main` too.
 
 Making the world its own compositor layer while it zooms
-(`will-change: transform`) would take that paint off the main thread. But
-Chromium then draws the layer at a fixed scale, so text would blur until the
-zoom ends. That's a change to how zooming looks, left for a card of its own.
+(`will-change: transform`) was tried in whiteboard#64, below: it blurs text
+and costs more frames than it saves, so it isn't built.
+
+### A compositor layer while the zoom glides: tried, not built (whiteboard#64)
+
+**What was tried.** The glide in `wheel-zoom.ts` told the board when it
+started and ended, and the board put `data-zooming` on its world while it
+glided, with `will-change: transform` on `[data-slot="board-world"][data-zooming]`.
+So the world was its own compositor layer for the glide only, and an ordinary
+part of the page between glides. The change is taken out again; what stays is
+`board-perf.ts`'s new `notch` action (single notches 400 ms apart, so each is
+its own glide and a cost at a glide's start or end counts once a notch).
+
+**It blurs text.** Chromium draws a `will-change: transform` layer at the
+scale it had when it became a layer and stretches that while the transform
+changes. Pictures in WebView2 (DESKTOP-STEPHEN, the Boxes Inc copy, both
+themes), taken over the DevTools protocol 60, 150 and 300 ms into a glide and
+once it settled, `main` and the change side by side:
+
+- Zooming in from the fit (29%), ten notches 12 ms apart: the change's
+  text is soft, stretched from a smaller raster, where `main`'s is sharp at
+  every frame. In dark the two builds were at matching zooms (113–214%) and
+  the softness is plain at 60 ms and mild after. In light the change's glide
+  ran behind `main`'s (95/139/176% against 117/170/214%) and landed at 177%
+  where `main` reached 216%, seen once and not explained; there the text is
+  grey and soft. At four notches from 100% (to 210%) the same, milder.
+- Zooming out from 150%, six notches: the change's text is thin and jagged
+  (shrunk from the 150% raster) until the glide lands.
+- Once the glide ends and the layer comes off, the text is drawn sharp again,
+  the same as `main`'s.
+
+**It doesn't save main-thread time.** Traced (`Tracing` over the DevTools
+protocol, 5 s, light), totals on the renderer's main thread:
+
+| 5 s of | Build | Paint | Layerize | Paint phase in all | Raster (worker threads) | Main-thread tasks over 6 ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| Notches every 40 ms (one long glide) | `main` | 1,595 ms | 881 ms | 1,998 ms | 2,114 ms | about 17 |
+| Notches every 40 ms | The change | 228 ms | 1,955 ms | 2,190 ms | 79 ms | 5 |
+| Notches every 400 ms (a glide each) | `main` | 837 ms | 514 ms | 1,074 ms | 992 ms | 0 |
+| Notches every 400 ms | The change | 206 ms | 1,056 ms | 1,255 ms | 70 ms | 12 |
+
+(Tasks are counted once each, one run of each.)
+Paint and raster nearly vanish, but Blink layerizes the page (decides its
+compositor layers again) on every zoom frame, at about 1.5 ms a frame against
+0.7 ms on `main`: the paint phase as a whole costs as much as before. It is
+not the repaints around the world: freezing the dot grid and the zoom
+percentage as well (so nothing repaints at all) left Layerize at 1,834 ms in
+5 s. So the transform the glide writes each frame (`transform:
+translate(...) scale(...)` in the world's style) itself makes Blink
+layerize again; why Chromium doesn't hand that change straight to the
+compositor wasn't traced.
+
+With notches spaced out, there is about one main-thread task of 6–8 ms a
+glide (11–12 tasks in 5 s of about 12 notches), mostly paint and layerizing,
+around the layer coming on or off. `main` had none.
+
+**Frames** (`bun scripts/board-perf.ts --cdp 9339 --url <build> --board <copy>
+--only zoom,spin,notch,fine,pinch --runs 3 --no-profile --theme light|dark`),
+WebView2 157 on DESKTOP-STEPHEN on 2026-11-28, the ultrawide at 238 Hz (4.20 ms
+a frame; two intervals are 8.4 ms), the `board-perf-host` window 1384×861 at
+1×, production builds of `board-perf.html`: `main` at whiteboard#62
+(`5d112d2`) and the change. The Boxes Inc copy (63 blocks, 15 links, 15 ink
+strokes). Two sets, `main` and the change taken in turn, CPU at 37–77% from
+other work on the computer. Frames over 2 intervals, of about 2,000–2,270
+an action; worst frame in brackets:
+
+| Action | `main`, light | The change, light | `main`, dark | The change, dark |
+| --- | --- | --- | --- | --- |
+| Wheel notches (`zoom`) | 1, 0 (12.5, 8.4 ms) | 4, 3 (20.9, 29.1 ms) | 2, 0 (20.7, 8.4 ms) | 3, 3 (21.0, 20.9 ms) |
+| Fast spins (`spin`) | 1, 0 (12.5, 8.5 ms) | 6, 6 (16.7, 20.8 ms) | 0, 0 (8.5, 8.4 ms) | 6, 4 (16.7, 12.6 ms) |
+| Single notches (`notch`) | 0, 0 (8.4, 8.4 ms) | 3, 3 (16.7, 16.6 ms) | 0, 0 (8.4, 8.6 ms) | 2, 4 (12.5, 16.7 ms) |
+| Small steps (`fine`) | 0, 0 (8.7, 8.5 ms) | 3, 3 (16.7, 16.6 ms) | 0, 0 (8.4, 8.4 ms) | 3, 3 (16.7, 20.9 ms) |
+| Pinch (`pinch`) | 0, 0 (8.5, 8.4 ms) | 1, 1 (16.7, 12.5 ms) | 0, 0 (8.4, 8.4 ms) | 1, 1 (12.5, 16.6 ms) |
+
+The median frame is 4.20 ms in every run of both: one refresh. Unlike the
+earlier cards' runs, this one separates the builds: `main` holds an action
+within 2 refreshes in 17 of 20 sets (4 frames over in all, all in the first
+set), the change misses in all 20, with 1–6 frames of 12.5–29 ms a set:
+about one a run of 5 s, whether the run is one long glide (`zoom`) or a
+dozen short ones (`notch`). Their cause wasn't traced; the traced tasks
+above are 6–8 ms, under two refreshes, so they don't name them.
+
+**What's left on `main`.** In these runs `main` went over 2 refreshes 4
+times in about 20,000 zoom frames, all in one set; those 4 frames weren't
+traced and are unnamed. Traced, its zoom frames' main-thread tasks reach
+about 7 ms and no more, almost all Blink's paint of the scaled world (cull
+rects, paint, then layerizing it). An untested idea for taking that off the
+main thread: run the glide as an animation of the world's transform on the
+compositor thread. Any layer drawn once and scaled would blur text the same
+way, so it isn't built.
 
 ### The dot grid steps up as you zoom out (whiteboard#61)
 

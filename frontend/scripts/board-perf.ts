@@ -14,7 +14,8 @@
 //
 // The actions: idle (no input, the noise floor), pan (drag empty space), scroll (Shift and the wheel, which
 // pans sideways), zoom (the plain wheel, a notch every 40 ms, which zooms and
-// glides), spin (fast spins of eight notches 12 ms apart), fine (a
+// glides), spin (fast spins of eight notches 12 ms apart), notch (single
+// notches 400 ms apart, each its own glide), fine (a
 // high-resolution wheel's 5 px steps every 8 ms), pinch (Ctrl and small wheel
 // steps, as a touchpad pinch arrives; Ctrl and a mouse wheel zoom the same way), drag (a block, then drop it; each run a block not
 // moved yet, so on an agent-made block the drop is its first change, which
@@ -238,6 +239,17 @@ async function wheelZoom(at: Point) {
   }
 }
 
+// Single notches 400 ms apart, three in then three out: each its own glide,
+// which starts and lands before the next (whiteboard#64), so a cost at a
+// glide's start or end shows up once a notch.
+async function wheelNotch(at: Point) {
+  const t0 = performance.now();
+  for (let i = 0; performance.now() - t0 < DURATION; i++) {
+    await wheelAt(at, Math.floor(i / 3) % 2 ? 100 : -100);
+    await sleep(400);
+  }
+}
+
 // Fast spins: eight notches 12 ms apart, a rest, then eight back.
 async function wheelSpin(at: Point) {
   const t0 = performance.now();
@@ -335,6 +347,7 @@ const actions: Record<string, (spots: Spots, run: number) => Promise<void>> = {
   scroll: (s) => wheelPan(spot(s, "empty")),
   zoom: (s) => wheelZoom(spot(s, "empty")),
   spin: (s) => wheelSpin(spot(s, "empty")),
+  notch: (s) => wheelNotch(spot(s, "empty")),
   fine: (s) => wheelFine(spot(s, "empty")),
   pinch: (s) => wheelPinch(spot(s, "empty")),
   // Each run a block not moved yet: on an agent's block, the drop is its first change.
