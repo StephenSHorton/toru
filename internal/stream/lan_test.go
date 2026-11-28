@@ -62,6 +62,7 @@ func TestInstallIDMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := NewService()
+	defer s.Shutdown() // flush the volume save below while APPDATA is still ours (whiteboard#77)
 	if !validInstallID(s.self) {
 		t.Fatalf("self %q isn't an InstallID", s.self)
 	}

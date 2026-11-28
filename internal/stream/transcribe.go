@@ -163,7 +163,7 @@ func (s *StreamService) SetTranscribeLanguage(lang string) State {
 	s.settings = Normalize(next)
 	settings := s.settings
 	s.mu.Unlock()
-	if err := saveSettings(settings); err != nil {
+	if err := s.saveSettings(settings); err != nil {
 		logf("save settings: %v", err)
 	}
 	s.emitState()
