@@ -449,6 +449,86 @@ type, in that person's colour with their name.
   person's pointer, selection and typing played in their own window and
   shown in the other's.
 
+### Agents at a board, live (built, whiteboard#69)
+
+An agent changing a board through Toru's agent commands (`board.add`,
+`move`, `update`, `connect`, `draw`, `shape`, `delete`...) shows at work,
+as a person does: a cursor that glides to where it works, an outline on
+what it changes, and its new text typed in. Blocks no longer pop in from
+nowhere.
+
+- **Looks like an agent, never a person.** A hollow arrow in its colour
+  with a spark, an `AI` badge and a dashed tag reading its name and whose
+  it is (`Claude · Stephen's`; `Claude · yours` in your own windows), and a
+  dashed outline (people's are solid, with their name alone). Each agent
+  session has its own cursor and colour: two Claude Code sessions are two
+  cursors.
+- **What shows.** The cursor glides to the change in 300 ms (from where it
+  was; the first time, from a little up and left). A block the agent puts
+  waits until the cursor is there, then fades in; a block it moves waits
+  where it was, then slides over. New words type in at 40 letters a second,
+  never longer than 1.5 s for one change (a colour, a size or an id is
+  never typed). A link outlines the two things it joins, with the cursor
+  between them; a drawing sends the cursor to where it starts. A change to
+  more than 24 blocks at once (a template, a whole-board layout) shows as it
+  lands, cursor only. An agent's edit made in the window itself (the live
+  controls, `board.act`) is on screen already and isn't shown again. The
+  whole agent fades once it has done nothing for 3.5 s, and is gone after
+  9 s.
+- **Not held yet:** a delete removes the block before the cursor gets
+  there, and a recolour, resize or rotate lands at once (the cursor and
+  outline still go there).
+- **The board is never held up.** The op lands and is saved first, and the
+  tool call returns then: Go only queues the agent's presence
+  (`boardshare.AgentAt`, never a wait). The board window applies the op at
+  once, as ever; what's drawn is held for a moment by a style over those
+  blocks and drafts of their texts (`AgentStage` in `presence.ts`, driven by
+  `LiveBoard.onAgentChange`), never by holding the op. So the board, the
+  undo history and what this window sends are exactly as if the change were
+  instant, and a hidden window that paints no frames still ends right (the
+  stage runs on the clock). A person taking hold of a block it is showing
+  gets it as it is, at once.
+- **Show agents' cursors.** A tickbox on the board's toolbar, on until
+  unticked, kept in this computer's window storage for every board. Off:
+  no agent cursors, and agents' changes show as they land.
+- **Protocol** (small, for when it moves into Hearth):
+  - A call to Toru's agent pipe carries `client` (the MCP client's name,
+    like `claude-code`) and, new, `session`: a random id per `toru.exe mcp`
+    process (`agentctl.Session`). The session is never saved: changes are
+    still tagged `agent:<client>`.
+  - After an agent command saves its op, Go makes an act:
+    `{"cursor":{"x","y"},"selection":[ids]}`, in board units: the middle of
+    the first block or frame it put, the start of its first stroke, between
+    a link's ends (both ends go in the selection), or where the first thing
+    it deleted was (`agentActOf` in `agent_commands_boards.go`).
+  - This Toru's windows get it at once as `board:presence` with `peer`
+    `<my room id>/agent/<session>` (`agent/<session>` when not in a room,
+    so it has the same colour here as in the others' windows), `name`, and
+    `agent: {name, mine: true}`, shared or not.
+  - A shared board's room gets a `here` message whose envelope, not body,
+    says it's an agent: `{"t":"here","host","board","seq","body":<act>,
+    "agent":{"id":<session>,"name":<client>}}`. It has its own place in the
+    30-a-second queue (newest wins per agent), and its own count.
+  - Another Toru hands it on as `board:presence` with `peer`
+    `<member>/agent/<session>` and `agent: {name, owner}`. The owner is the
+    sender's name from the room, never from the message.
+  - The name is cleaned at both ends: Claude's clients are `Claude`, any
+    other keeps letters, digits, spaces and `. _ -`, at most 32. A name that
+    is a person's here (this Toru's, a member's) becomes `Agent`, and the
+    window does the same against the people at the board. A person's
+    window body can never make it an agent, and an agent's presence carries
+    no message.
+- **Checks:** `go test ./internal/boardshare -run Agent`, `go test . -run
+  TestBoardCommandsShowTheAgent`, `bun run test:presence` (the stage, the
+  glide, labels, fading), `bun run test:agent-presence-live` (two Torus in
+  headless Chrome or Edge, frames painted: glide, typing pace, the
+  tickbox), and `bun scripts/agent-presence-live.ts --toru`: two real Toru
+  copies on a shared board, Stephen's MCP (`toru.exe mcp`, three sessions)
+  changes it, and Blake's hidden window is checked.
+- **Demo:** the presence demo above now has Stephen's Claude at work too;
+  `/presence-demo.html?scene=agent-rest` puts one sticky and rests, to see
+  the fade.
+
 ## 3. Export formats
 
 | Format | How it is made | For |
