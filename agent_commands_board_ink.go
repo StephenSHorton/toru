@@ -172,7 +172,9 @@ func penNames() []string {
 func addInk(ctx context.Context, d boardAgentDeps, boardID string, strokes []board.Stroke) (int, []string, error) {
 	src := board.AgentNamed(agentctl.Caller(ctx))
 	var ids []string
+	var before board.Board
 	op, err := d.boards.Edit(boardID, func(b board.Board) (board.Op, error) {
+		before = b
 		taken := itemIDs(b)
 		op := board.Op{Source: src}
 		ids = ids[:0]
@@ -191,5 +193,6 @@ func addInk(ctx context.Context, d boardAgentDeps, boardID string, strokes []boa
 	if err != nil {
 		return 0, nil, err
 	}
+	d.acted(ctx, boardID, before, op)
 	return op.Rev, ids, nil
 }

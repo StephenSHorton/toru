@@ -377,6 +377,10 @@ func main() {
 		emit:     func(name string, data any) { app.Event.Emit(name, data) },
 		exporter: boardExporter,
 		blocks:   blockLibrary,
+		// Agents show live in board windows (whiteboard#69).
+		agentAt: func(id string, a boardshare.AgentRef, act boardshare.AgentAct) {
+			boardshare.AgentAt(boardShareSvc, id, a, act)
+		},
 	})
 	blockLibrary.OnChange(func() { app.Event.Emit(evBlocksChanged, nil) })
 	boardExportSvc.SetApp(app)

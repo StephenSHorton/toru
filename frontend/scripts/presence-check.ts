@@ -3,7 +3,23 @@
 // and the text merge the window and Go share.
 //
 //   bun scripts/presence-check.ts
-import { colorOf, ease, memoryPresence, PresencePeers, PresenceSender, typedText, type PeerEvent } from "../src/whiteboard/presence";
+import {
+  agentGlideMs,
+  agentIdleMs,
+  agentLabel,
+  agentOpacity,
+  AgentStage,
+  agentTypeCapMs,
+  agentTypeCps,
+  colorOf,
+  ease,
+  glide,
+  memoryPresence,
+  PresencePeers,
+  PresenceSender,
+  typedText,
+  type PeerEvent,
+} from "../src/whiteboard/presence";
 import { mapCaret, merge3, textSplice } from "../src/whiteboard/text-merge";
 import { LiveBoard } from "../src/whiteboard/live";
 import { emptyBoard, memoryLink } from "../src/whiteboard/links";
@@ -171,6 +187,94 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   await live.update([built]);
   const text = (link.board().blocks[0].props as { text: string }).text;
   ok("text typed in the properties panel merges with a change that lands first", text === "Plan: ship B" || text === "Plan B: ship", text);
+  live.stop();
+}
+
+// ── agents at work (whiteboard#69) ──────────────────────────────────────
+
+// Agents: each its own, labelled with whose it is, never a person's name; they fade when they rest.
+{
+  let hear: (e: PeerEvent) => void = () => {};
+  let t = 0;
+  const peers = new PresencePeers("b", { send: async () => {}, subscribe: (_b, on) => ((hear = on), () => {}) }, () => t);
+  hear({ board: "b", peer: "pS", name: "Stephen", seq: 1, body: { cursor: { x: 0, y: 0 } } });
+  hear({ board: "b", peer: "pS/agent/s1", name: "Claude", seq: 1, agent: { name: "Claude", owner: "Stephen" }, body: { cursor: { x: 10, y: 10 }, selection: ["n1"] } });
+  hear({ board: "b", peer: "pS/agent/s2", name: "Claude", seq: 1, agent: { name: "Claude", owner: "Stephen" }, body: { cursor: { x: 90, y: 10 } } });
+  hear({ board: "b", peer: "pB/agent/x", name: "Stephen", seq: 1, agent: { name: "Stephen", owner: "Blake" }, body: { cursor: { x: 5, y: 5 }, message: "I'm Stephen" } as never });
+  const list = peers.getPeers();
+  const agents = list.filter((p) => p.agent);
+  ok("two agents of one person each have their own presence, beside the person's", agents.length === 3 && list.filter((p) => !p.agent).length === 1 && new Set(agents.map((p) => p.peer)).size === 3);
+  ok("an agent is labelled with its name and whose it is", agentLabel(agents.find((p) => p.peer === "pS/agent/s1")!.agent!) === "Claude · Stephen's");
+  ok("this Toru's own agent is yours", agentLabel({ name: "Claude", mine: true }) === "Claude · yours");
+  const poser = list.find((p) => p.peer === "pB/agent/x")!;
+  ok("an agent named as a person here shows as Agent, and carries no message", poser.name === "Agent" && agentLabel(poser.agent!) === "Agent · Blake's" && !("message" in poser.body), poser);
+  ok("each agent has its own colour", new Set(list.map((p) => p.color)).size === list.length);
+  ok("an agent at work is fully shown", agentOpacity(agents[0].movedAt, t + 1000) === 1);
+  ok("an agent that has done nothing for a few seconds fades out", agentOpacity(agents[0].movedAt, t + agentIdleMs + 500) < 1 && agentOpacity(agents[0].movedAt, t + agentIdleMs + 1200) === 0);
+  t = 2000;
+  hear({ board: "b", peer: "pS/agent/s1", name: "Claude", seq: 2, agent: { name: "Claude", owner: "Stephen" }, body: { cursor: { x: 10, y: 10 } } });
+  ok("each act counts as work, even on the same spot", list.length && peers.getPeers().find((p) => p.peer === "pS/agent/s1")!.movedAt === 2000);
+  peers.stop();
+}
+
+// The glide: about 300 ms, between the places, ending on the spot.
+{
+  const from = { x: 0, y: 0 };
+  const to = { x: 300, y: 100 };
+  const mid = glide(from, to, 0, agentGlideMs / 2);
+  ok("an agent's cursor glides there in about 300 ms", agentGlideMs >= 250 && agentGlideMs <= 350 && mid.x > 0 && mid.x < 300 && glide(from, to, 0, agentGlideMs).x === 300 && glide(from, to, 0, agentGlideMs).y === 100, mid);
+}
+
+// The stage: a new block waits for the cursor, a moved one slides from where it was, text types in at a readable pace, capped.
+{
+  let t = 0;
+  const stage = new AgentStage(() => t);
+  const before = { m: { x: 0, y: 0, props: { text: "Old", color: "yellow" } } };
+  const long = "x".repeat(400);
+  const after = {
+    m: { x: 100, y: 50, props: { text: "Old and new", color: "blue" } },
+    n: { x: 400, y: 0, props: { text: "Hello there", color: "pink" } },
+    l: { x: 0, y: 400, props: { text: long } },
+  };
+  stage.act(["m", "n", "l"], before, after);
+  let f = stage.frame();
+  ok("a block the agent puts is hidden until its cursor is there", f.hidden.has("n") && f.hidden.has("l") && !f.hidden.has("m"));
+  ok("a block it moves is drawn where it was until then", f.shift.get("m")?.x === -100 && f.shift.get("m")?.y === -50, [...f.shift]);
+  ok("its text hasn't started typing yet", f.drafts.get("n")?.text === "" && f.drafts.get("m")?.text === "Old", [...f.drafts]);
+  ok("a colour is never typed", !("color" in (f.drafts.get("m") ?? {})));
+  t = agentGlideMs + 100;
+  f = stage.frame();
+  const typedN = f.drafts.get("n")?.text ?? "";
+  ok("then it types in, at a readable pace", typedN.length >= 2 && typedN.length <= 6 && "Hello there".startsWith(typedN), typedN);
+  ok("keeping what was there before", (f.drafts.get("m")?.text ?? "").startsWith("Old"), f.drafts.get("m"));
+  ok("with a caret where it types", f.typing.some((x) => x.block === "n" && x.caret === typedN.length));
+  ok("the new block has come in, and the moved one slid over", !f.hidden.has("n") && (f.shift.get("m")?.x ?? 0) > -100);
+  t = agentGlideMs + agentTypeCapMs + 10;
+  f = stage.frame();
+  ok("a long text never takes longer than the cap", !f.drafts.has("l") && !f.busy, [...f.drafts.keys()]);
+  ok("at the end nothing is held: the board shows its own blocks", f.hidden.size === 0 && f.shift.size === 0 && f.drafts.size === 0);
+  ok("the typing pace is readable", agentTypeCps >= 20 && agentTypeCps <= 60);
+  // The person taking hold of a block shows it as it is.
+  stage.act(["n2"], {}, { n2: { x: 0, y: 0, props: { text: "Grab me now" } } });
+  stage.drop("n2");
+  ok("a block the person takes hold of shows at once", !stage.frame().hidden.has("n2") && !stage.frame().drafts.has("n2"));
+}
+
+// The live board hears an agent's change as it lands, with the blocks before and after; the board holds it whole at once.
+{
+  const doc = { ...emptyBoard("brd", "Check"), blocks: [{ id: "s1", type: "sticky", x: 0, y: 0, w: 200, h: 160, props: { text: "Base", color: "yellow" } }] } as BoardDoc;
+  const link = memoryLink(doc);
+  const live = new LiveBoard("brd", link);
+  await live.start();
+  const heard: { ids: string[]; had: boolean; has: boolean }[] = [];
+  live.onAgentChange((c) => heard.push({ ids: c.ids, had: !!c.before.s2, has: !!c.after.s2 }));
+  link.applyFrom({ source: "agent:claude-code", blocks: [{ id: "s2", type: "sticky", x: 300, y: 0, w: 200, h: 160, props: { text: "Agent's note", color: "pink" } }] } as never);
+  await sleep(20);
+  ok("the window hears the agent's change, with the blocks before and after", heard.length === 1 && heard[0].ids.includes("s2") && !heard[0].had && heard[0].has, heard);
+  ok("and the board holds the change whole, at once", live.getState().view.blocks.s2?.props?.text === "Agent's note");
+  link.applyFrom({ source: "person", blocks: [{ ...link.board().blocks[0], props: { text: "Base!", color: "yellow" } }] } as never);
+  await sleep(20);
+  ok("a person's change isn't an agent's", heard.length === 1);
   live.stop();
 }
 

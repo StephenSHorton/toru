@@ -76,6 +76,49 @@
     line-height: 14px;
     padding: 0 4px;
   }
+  /* Agents at work (whiteboard#69): never a person's look. A hollow arrow
+     with a spark, the name and whose it is on a dashed tag with an AI
+     badge, and a dashed outline. The whole agent fades when it rests. */
+  [data-slot="presence-peer"][data-agent] {
+    transition: opacity 300ms ease;
+  }
+  [data-agent] [data-slot="presence-name"] {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    top: 19px;
+    left: 16px;
+    background: var(--background, white);
+    color: var(--peer);
+    outline: 1.5px dashed var(--peer);
+    outline-offset: -1.5px;
+    border-radius: 8px;
+    padding: 1px 7px 1px 3px;
+  }
+  [data-slot="agent-badge"] {
+    padding: 0 4px;
+    border-radius: 5px;
+    background: var(--peer);
+    color: white;
+    font-size: 9px;
+    line-height: 13px;
+    letter-spacing: 0.04em;
+  }
+  [data-agent] [data-slot="presence-outline"] {
+    border-style: dashed;
+    border-radius: 4px;
+  }
+  [data-agent] [data-slot="presence-outline"] > [data-slot="presence-tag"] {
+    border-radius: 6px 6px 0 0;
+  }
+  [data-slot="agent-carets"] > [data-slot="presence-caret"] {
+    animation: agent-caret 1s steps(1) infinite;
+  }
+  @keyframes agent-caret {
+    50% {
+      opacity: 0.35;
+    }
+  }
   /* A text label someone is typing with the text tool, before it's on the board. */
   [data-slot="presence-label"] {
     position: absolute;

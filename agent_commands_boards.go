@@ -13,6 +13,7 @@ import (
 	"github.com/StephenSHorton/toru/internal/agentctl"
 	"github.com/StephenSHorton/toru/internal/board"
 	"github.com/StephenSHorton/toru/internal/boardexport"
+	"github.com/StephenSHorton/toru/internal/boardshare"
 )
 
 // agent_commands_boards.go registers the whiteboard's board commands
@@ -51,6 +52,80 @@ type boardAgentDeps struct {
 	// blocks is the person's block library (custom block types). Nil: no
 	// library, so only built-in and board-carried types can be placed.
 	blocks *board.Library
+	// agentAt shows an agent's change live in board windows, its own Toru's
+	// and, on a shared board, everyone's (ShareService.AgentAt,
+	// whiteboard#69). It only queues. Nil: changes show as they land.
+	agentAt func(id string, a boardshare.AgentRef, act boardshare.AgentAct)
+}
+
+// acted tells board windows where the calling agent just worked (agentAt):
+// its cursor goes to the first thing op changed and outlines what it put.
+func (d boardAgentDeps) acted(ctx context.Context, id string, before board.Board, op board.Op) {
+	if d.agentAt == nil || !op.Source.IsAgent() {
+		return
+	}
+	d.agentAt(id, boardshare.AgentRef{ID: agentctl.Session(ctx), Name: agentctl.Caller(ctx)}, agentActOf(before, op))
+}
+
+// agentActOf is where an op works and what it outlines: the middle of its
+// first block or frame, the start of its first stroke, the middle of a
+// link's ends, or where the first thing it deleted was.
+func agentActOf(before board.Board, op board.Op) boardshare.AgentAct {
+	var act boardshare.AgentAct
+	at := func(x, y float64) {
+		if act.Cursor == nil && !math.IsNaN(x) && !math.IsNaN(y) && !math.IsInf(x, 0) && !math.IsInf(y, 0) {
+			act.Cursor = &boardshare.AgentPoint{X: math.Round(x*10) / 10, Y: math.Round(y*10) / 10}
+		}
+	}
+	middle := func(id string, b board.Board) (float64, float64, bool) {
+		for _, x := range b.Blocks {
+			if x.ID == id {
+				return x.X + x.W/2, x.Y + x.H/2, true
+			}
+		}
+		for _, x := range b.Frames {
+			if x.ID == id {
+				return x.X + x.W/2, x.Y + x.H/2, true
+			}
+		}
+		for _, x := range b.Ink {
+			if x.ID == id && len(x.Points) >= 2 {
+				return x.Points[0], x.Points[1], true
+			}
+		}
+		return 0, 0, false
+	}
+	for _, x := range op.Blocks {
+		at(x.X+x.W/2, x.Y+x.H/2)
+		act.Selection = append(act.Selection, x.ID)
+	}
+	for _, x := range op.Frames {
+		at(x.X+x.W/2, x.Y+x.H/2)
+		act.Selection = append(act.Selection, x.ID)
+	}
+	for _, x := range op.Ink {
+		if len(x.Points) >= 2 {
+			at(x.Points[0], x.Points[1])
+		}
+		act.Selection = append(act.Selection, x.ID)
+	}
+	// A link: between its ends, as the board is now.
+	now := before
+	now.Blocks = append(append([]board.Block{}, before.Blocks...), op.Blocks...)
+	now.Frames = append(append([]board.Frame{}, before.Frames...), op.Frames...)
+	for _, l := range op.Links {
+		fx, fy, ok1 := middle(l.From, now)
+		tx, ty, ok2 := middle(l.To, now)
+		if ok1 && ok2 {
+			at((fx+tx)/2, (fy+ty)/2)
+		}
+	}
+	for _, id := range op.Delete {
+		if x, y, ok := middle(id, before); ok {
+			at(x, y)
+		}
+	}
+	return act
 }
 
 // Board events.
@@ -81,7 +156,9 @@ func registerBoardAgentCommands(reg *agentctl.Registry, d boardAgentDeps) {
 	// change runs one op worked out from the board, as the caller.
 	change := func(ctx context.Context, id string, f func(b board.Board, src board.Source) (board.Op, error)) (board.Op, error) {
 		src := board.AgentNamed(agentctl.Caller(ctx))
+		var before board.Board
 		op, err := d.boards.Edit(id, func(b board.Board) (board.Op, error) {
+			before = b
 			op, err := f(b, src)
 			op.Source = src
 			return op, err
@@ -89,6 +166,7 @@ func registerBoardAgentCommands(reg *agentctl.Registry, d boardAgentDeps) {
 		if err != nil {
 			return board.Op{}, err
 		}
+		d.acted(ctx, id, before, op)
 		// The store sends the op to open windows (board:op, wired in
 		// main.go with the store's OnOp), in rev order.
 		return op, nil

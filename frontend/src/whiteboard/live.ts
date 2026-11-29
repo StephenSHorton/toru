@@ -136,6 +136,7 @@ class LiveBoard {
   // When each block last showed someone else's typing (ms), and in which fields.
   private draftAt = new Map<string, { at: number; fields: Set<string> }>()
   private rebaseListeners = new Set<(r: Rebased) => void>()
+  private agentListeners = new Set<(c: AgentChange) => void>()
 
   constructor(id: string, link: BoardLink, opts: LiveOptions = {}) {
     this.id = id
@@ -283,9 +284,13 @@ class LiveBoard {
   private drain() {
     if (!this.doc) return
     let doc = this.doc
+    // An agent's changes, for the window to show it at work (presence.ts's AgentStage).
+    const agentOps: BoardOp[] = []
+    const before = this.agentListeners.size && this.buffered.has(doc.rev + 1) ? this.base().blocks : null
     for (let next = this.buffered.get(doc.rev + 1); next; next = this.buffered.get(doc.rev + 1)) {
       this.buffered.delete(next.rev!)
       doc = applyOp(doc, next)
+      if (before && next.source?.startsWith("agent:")) agentOps.push(next)
     }
     for (const rev of this.buffered.keys()) if (rev <= doc.rev) this.buffered.delete(rev)
     const moved = doc !== this.doc
@@ -302,8 +307,25 @@ class LiveBoard {
     if (moved) {
       this.rebase()
       this.settle()
+      if (before && agentOps.length) {
+        const after = this.base().blocks
+        for (const op of agentOps) {
+          const ids = [...(op.blocks ?? []), ...(op.frames ?? []), ...(op.ink ?? [])].map((x) => x.id).filter((id): id is string => !!id)
+          for (const l of this.agentListeners) l({ source: op.source, ids, before, after })
+        }
+      }
       this.render()
     }
+  }
+
+  /**
+   * Hears each change an agent made, as it lands: which blocks it put and
+   * the canvas's blocks before and after, so the window can show the agent
+   * at work (presence.ts's AgentStage). Never on a load.
+   */
+  onAgentChange(listener: (c: AgentChange) => void) {
+    this.agentListeners.add(listener)
+    return () => this.agentListeners.delete(listener)
   }
 
   /** Clears the edits Go has confirmed and the copy now holds. */
@@ -755,4 +777,7 @@ function message(err: unknown) {
   return err instanceof Error ? err.message : String(err)
 }
 
-export { docId, LiveBoard, textFields, type BoardLink, type Drafts, type DocPatch, type LiveOptions, type LiveState, type Rebased, type View }
+/** An agent's change as it lands (LiveBoard.onAgentChange). */
+type AgentChange = { source: string; ids: string[]; before: BoardBlocks; after: BoardBlocks }
+
+export { docId, LiveBoard, textFields, type AgentChange, type BoardLink, type Drafts, type DocPatch, type LiveOptions, type LiveState, type Rebased, type View }

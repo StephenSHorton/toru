@@ -46,6 +46,14 @@ type PresenceBody = {
   message?: string
 }
 
+/**
+ * Says a presence is an agent's, not a person's (whiteboard#69), as Go's
+ * boardshare.AgentInfo: Go sets it, never a window's body. `name` is the
+ * agent's, cleaned; `owner` the name, from the room, of the person whose
+ * agent it is, or `mine` for this Toru's own.
+ */
+type AgentInfo = { name: string; owner?: string; mine?: boolean }
+
 /** One member's presence, as Go's boardshare.Presence. */
 type PeerEvent = {
   board: string
@@ -54,6 +62,7 @@ type PeerEvent = {
   seq: number
   gone?: boolean
   body?: PresenceBody
+  agent?: AgentInfo
 }
 
 /** How the window reaches Go for presence. */
@@ -218,6 +227,16 @@ type Peer = {
   /** When they were last heard, and when their cursor last moved (ms). */
   heardAt: number
   movedAt: number
+  /** Set for an agent: its name and whose it is (`label` says both). */
+  agent?: AgentInfo
+}
+
+/** An agent's cursor fades once it has done nothing for this long (people's: idleMs). */
+const agentIdleMs = 3500
+
+/** How an agent's cursor is labelled: its name and whose it is, never a person's name alone. */
+function agentLabel(a: AgentInfo) {
+  return `${a.name} · ${a.mine ? "yours" : `${a.owner || "Someone"}'s`}`
 }
 
 /** Colours for others' cursors, picked by their room id so everyone sees the same one. */
@@ -265,8 +284,18 @@ class PresencePeers {
       }
       return
     }
-    const body = e.body ?? {}
     const t = this.now()
+    if (e.agent) {
+      // An agent: each act is it doing something. It never types live nor
+      // carries a message: what it types shows from its change (AgentStage).
+      const name = String(e.agent.name || "Agent").slice(0, 32)
+      const agent: AgentInfo = { name, owner: e.agent.owner ? String(e.agent.owner).slice(0, 64) : undefined, mine: !!e.agent.mine }
+      const body: PresenceBody = { cursor: e.body?.cursor ?? was?.body.cursor ?? null, selection: Array.isArray(e.body?.selection) ? e.body!.selection : [] }
+      this.peers.set(e.peer, { peer: e.peer, name, color: was?.color ?? colorOf(e.peer), seq: e.seq, body, heardAt: t, movedAt: t, agent })
+      this.changed()
+      return
+    }
+    const body = e.body ?? {}
     const moved = !was || JSON.stringify(was.body.cursor) !== JSON.stringify(body.cursor) || JSON.stringify(was.body.typing) !== JSON.stringify(body.typing)
     this.peers.set(e.peer, {
       peer: e.peer,
@@ -302,6 +331,13 @@ class PresencePeers {
       for (let n = 0; n < peerColors.length && used.has(peerColors[i]); n++) i = (i + 1) % peerColors.length
       if (p.color !== peerColors[i]) this.peers.set(p.peer, { ...p, color: peerColors[i] })
       used.add(peerColors[i])
+    }
+    // An agent named as a person here is "Agent": nothing it shows poses as someone.
+    const people = new Set([...this.peers.values()].filter((p) => !p.agent).map((p) => p.name.trim().toLowerCase()))
+    for (const p of this.peers.values()) {
+      if (p.agent && p.agent.name !== "Agent" && people.has(p.agent.name.trim().toLowerCase())) {
+        this.peers.set(p.peer, { ...p, name: "Agent", agent: { ...p.agent, name: "Agent" } })
+      }
     }
     this.list = [...this.peers.values()].sort((a, b) => a.name.localeCompare(b.name) || a.peer.localeCompare(b.peer))
     for (const l of this.listeners) l()
@@ -342,7 +378,166 @@ function ease(shown: Point, target: Point, dtMs: number): Point {
   return { x: shown.x + dx * k, y: shown.y + dy * k }
 }
 
+// ── agents at work (whiteboard#69) ──────────────────────────────────────
+
+/** An agent's cursor glides to where it works in this long. */
+const agentGlideMs = 300
+/** It types at this many letters a second... */
+const agentTypeCps = 40
+/** ...but never for longer than this on one change, so a long text doesn't keep the board waiting. */
+const agentTypeCapMs = 1500
+/** A block it puts fades in, and one it moves slides over, in this long once the cursor is there. */
+const agentSettleMs = 180
+
+/** How faded an agent's cursor is: 1 while it works, to 0 a second after it has done nothing for agentIdleMs. */
+function agentOpacity(movedAt: number, now: number) {
+  const still = now - movedAt
+  if (still < agentIdleMs) return 1
+  return Math.max(0, 1 - (still - agentIdleMs) / 1000)
+}
+
+/** Where a gliding cursor is: from `from` to `to` over agentGlideMs from `start`, easing out. */
+function glide(from: Point, to: Point, start: number, now: number): Point {
+  const k = Math.min(1, Math.max(0, (now - start) / agentGlideMs))
+  const e = 1 - Math.pow(1 - k, 3)
+  return { x: from.x + (to.x - from.x) * e, y: from.y + (to.y - from.y) * e }
+}
+
+/** A text field worth typing in: words, not a colour, a size or an id. */
+function typable(field: string, text: string) {
+  if (/^(text|title|body|notes?|label|name|description|caption|content|question|heading|summary|subtitle|items?)$/i.test(field)) return true
+  return /\s/.test(text.trim()) && text.length > 3
+}
+
+type Typed = { block: string; field: string; keep: number; text: string; start: number; ms: number }
+
+/** What the board shows of agents at work, now (AgentStage.frame). */
+type AgentFrame = {
+  /** Blocks an agent just put, hidden until its cursor gets there. */
+  hidden: Set<string>
+  /** Blocks it put that are coming in, and how far (0 to 1). */
+  fade: Map<string, number>
+  /** Blocks an agent just moved, still drawn this far (board units) back toward where they were. */
+  shift: Map<string, Point>
+  /** Text an agent is typing in, as far as it has got: shown over the board's (LiveBoard.setDrafts). */
+  drafts: Map<string, Record<string, string>>
+  /** Where each one types, for its caret. */
+  typing: { block: string; field: string; caret: number }[]
+  /** Something is still playing. */
+  busy: boolean
+}
+
+/**
+ * Shows an agent's change as if it were made by hand (whiteboard#69): a
+ * block it puts shows once its cursor has glided there (agentGlideMs), a
+ * block it moves goes from where it was then, and its new text types in at
+ * a readable pace (agentTypeCps), never taking more than agentTypeCapMs.
+ *
+ * The board already holds the change, whole, the moment it lands (the op
+ * is applied at once, LiveBoard): this only changes what's drawn for a
+ * moment, never what the board holds or what this window sends, so the
+ * board ends exactly as if it were instant. Driven by the clock, not by
+ * frames, so a window that paints none still ends where it should.
+ */
+class AgentStage {
+  private hidden = new Map<string, number>() // block → shown from (ms)
+  private shift = new Map<string, { by: Point; until: number }>()
+  private typed = new Map<string, Typed>() // block/field →
+  private now: () => number
+
+  constructor(now: () => number = Date.now) {
+    this.now = now
+  }
+
+  /** An agent's change landed: `ids` it put, the canvas's blocks before and after. */
+  act(ids: string[], before: Record<string, { x: number; y: number; props?: unknown; ink?: { text?: string } }>, after: typeof before) {
+    const t = this.now()
+    const start = t + agentGlideMs
+    for (const id of ids) {
+      const b = after[id]
+      if (!b) continue
+      const was = before[id]
+      if (!was) this.hidden.set(id, start)
+      else if (was.x !== b.x || was.y !== b.y) this.shift.set(id, { by: { x: was.x - b.x, y: was.y - b.y }, until: start })
+      const old = texts(was)
+      for (const [field, text] of Object.entries(texts(b))) {
+        const prev = old[field] ?? ""
+        if (text === prev || !typable(field, text)) continue
+        let keep = 0
+        while (keep < prev.length && keep < text.length && prev[keep] === text[keep]) keep++
+        const ms = Math.min(agentTypeCapMs, ((text.length - keep) * 1000) / agentTypeCps)
+        this.typed.set(`${id}\u0000${field}`, { block: id, field, keep, text, start, ms })
+      }
+    }
+  }
+
+  /** The person changed this block: it shows as it is, at once. */
+  drop(id: string) {
+    this.hidden.delete(id)
+    this.shift.delete(id)
+    for (const [k, v] of this.typed) if (v.block === id) this.typed.delete(k)
+  }
+
+  frame(): AgentFrame {
+    const t = this.now()
+    const out: AgentFrame = { hidden: new Set(), fade: new Map(), shift: new Map(), drafts: new Map(), typing: [], busy: false }
+    for (const [id, from] of this.hidden) {
+      if (t < from) out.hidden.add(id)
+      else if (t < from + agentSettleMs) out.fade.set(id, (t - from) / agentSettleMs)
+      else this.hidden.delete(id)
+    }
+    // A moved block waits where it was, then slides to where it is.
+    for (const [id, s] of this.shift) {
+      if (t < s.until) out.shift.set(id, s.by)
+      else if (t < s.until + agentSettleMs) {
+        const k = 1 - Math.pow(1 - (t - s.until) / agentSettleMs, 3)
+        out.shift.set(id, { x: s.by.x * (1 - k), y: s.by.y * (1 - k) })
+      } else this.shift.delete(id)
+    }
+    for (const [k, v] of this.typed) {
+      if (t >= v.start + v.ms) {
+        this.typed.delete(k)
+        continue
+      }
+      const n = t < v.start ? v.keep : v.keep + Math.floor(((v.text.length - v.keep) * (t - v.start)) / Math.max(1, v.ms))
+      const shown = v.text.slice(0, Math.min(v.text.length, n))
+      out.drafts.set(v.block, { ...out.drafts.get(v.block), [v.field]: shown })
+      out.typing.push({ block: v.block, field: v.field, caret: shown.length })
+    }
+    out.busy = this.hidden.size + this.shift.size + this.typed.size > 0
+    return out
+  }
+
+  clear() {
+    this.hidden.clear()
+    this.shift.clear()
+    this.typed.clear()
+  }
+}
+
+/** A canvas block's texts, as LiveBoard's textFields reads them. */
+function texts(b: { props?: unknown; ink?: { text?: string } } | undefined): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (!b) return out
+  if (b.ink) {
+    if (typeof b.ink.text === "string") out.text = b.ink.text
+    return out
+  }
+  for (const [k, v] of Object.entries((b.props ?? {}) as Record<string, unknown>)) if (typeof v === "string") out[k] = v
+  return out
+}
+
 export {
+  agentGlideMs,
+  agentIdleMs,
+  agentLabel,
+  agentOpacity,
+  agentTypeCapMs,
+  agentTypeCps,
+  AgentStage,
+  glide,
+  type AgentFrame,
+  type AgentInfo,
   colorOf,
   cursorOpacity,
   ease,

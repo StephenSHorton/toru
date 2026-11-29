@@ -3,6 +3,8 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -40,6 +42,7 @@ type mcpServer struct {
 
 func newMCPServer(env Env) *mcpServer {
 	s := &mcpServer{env: env, client: NewClient(env.Dial), tools: map[string]CommandInfo{}}
+	s.client.Session = newSessionID()
 	s.srv = mcp.NewServer(&mcp.Implementation{Name: "toru", Title: "Toru", Version: env.Version}, &mcp.ServerOptions{
 		Instructions: "Controls the Toru screenshot, recording and video editor app running on this PC. " +
 			"Editor changes go through the open editor window's undo history, so the person sees each step. " +
@@ -217,4 +220,11 @@ func mcpClientName(req *mcp.CallToolRequest) string {
 		return ""
 	}
 	return p.ClientInfo.Name
+}
+
+// newSessionID is a random id for this MCP session (Request.Session).
+func newSessionID() string {
+	var b [6]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
 }

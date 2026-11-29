@@ -12,11 +12,19 @@
 // Drawn on screen, over the world, from the viewport each frame, so it
 // stays the same size at any zoom and never touches the board's blocks or
 // their renders.
+//
+// Agents at work (whiteboard#69): an agent changing the board through
+// Toru's agent commands shows as a presence of its own, in an agent's look
+// (a hollow arrow with a spark, a dashed outline, "Claude · Stephen's").
+// Its cursor glides to where it works, a block it puts shows once the
+// cursor is there, one it moves slides over, and its new text types in
+// (AgentStage). `agents` false ("Show agents' cursors" unticked): none of
+// it, and agents' changes show as they land.
 import * as React from "react"
 import { useBoard } from "./BoardView"
 import { blockTextFields, type BoardBlocks } from "./board"
 import type { LiveBoard } from "./live"
-import { cursorOpacity, ease, typedText, type Peer, type PresencePeers, type PresenceSender, type Point, type Typing } from "./presence"
+import { agentLabel, agentOpacity, AgentStage, cursorOpacity, ease, glide, typedText, type AgentFrame, type Peer, type PresencePeers, type PresenceSender, type Point, type Typing } from "./presence"
 import { mapCaret, textSplice } from "./text-merge"
 import "./presence.css"
 
@@ -27,15 +35,73 @@ type Props = {
   peers: PresencePeers
   sender: PresenceSender
   selection: Selection
+  /** Show agents at work ("Show agents' cursors"); on unless the person unticked it. */
+  agents?: boolean
 }
 
 /** The editors a person types a text label in, with the text tool. */
 const labelEditor = '[data-slot="shape-text-editor"]'
 
-function PresenceLayer({ live, peers, sender, selection }: Props) {
+function PresenceLayer({ live, peers, sender, selection, agents = true }: Props) {
   const api = useBoard()
   const layer = React.useRef<HTMLDivElement>(null)
-  const list = React.useSyncExternalStore(peers.subscribe, peers.getPeers, peers.getPeers)
+  const all = React.useSyncExternalStore(peers.subscribe, peers.getPeers, peers.getPeers)
+  const list = React.useMemo(() => (agents ? all : all.filter((p) => !p.agent)), [all, agents])
+  const listRef = React.useRef(list)
+  listRef.current = list
+
+  // ── agents at work: what their changes look like as they land ───────
+  const [stage] = React.useState(() => new AgentStage())
+  const agentFrame = React.useRef<AgentFrame | null>(null)
+  const holdStyle = React.useRef<HTMLStyleElement>(null)
+  const applyDrafts = React.useRef<(() => void) | null>(null)
+  React.useEffect(() => {
+    // Written straight away, in the same task the change lands in, so the
+    // board never draws a frame of it before the hold.
+    const hold = (f: AgentFrame | null) => {
+      if (holdStyle.current) holdStyle.current.textContent = f ? holdCss(f) : ""
+      applyDrafts.current?.()
+      if (f && layer.current) placeAgentCarets(layer.current, f, listRef.current)
+    }
+    if (!agents) {
+      stage.clear()
+      agentFrame.current = null
+      hold(null)
+      return
+    }
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const tick = () => {
+      timer = null
+      const f = stage.frame()
+      agentFrame.current = f
+      hold(f)
+      // Clock-driven, so a window that paints no frames still ends right.
+      if (f.busy) timer = setTimeout(tick, 33)
+      else agentFrame.current = null
+    }
+    const off = live.onAgentChange((c) => {
+      stage.act(c.ids, c.before, c.after)
+      if (!timer) tick()
+    })
+    // The person takes hold of a block: it shows as it is.
+    const root = layer.current?.closest<HTMLElement>('[data-slot="board"]')
+    const down = (e: PointerEvent) => {
+      const id = (e.target as Element | null)?.closest?.("[data-block]")?.getAttribute("data-block")
+      if (id) {
+        stage.drop(id)
+        if (!timer) tick()
+      }
+    }
+    root?.addEventListener("pointerdown", down, true)
+    return () => {
+      off()
+      root?.removeEventListener("pointerdown", down, true)
+      if (timer) clearTimeout(timer)
+      stage.clear()
+      agentFrame.current = null
+      hold(null)
+    }
+  }, [agents, live, stage])
 
   // ── this person's presence ──────────────────────────────────────────
   React.useEffect(() => {
@@ -110,7 +176,8 @@ function PresenceLayer({ live, peers, sender, selection }: Props) {
   // ── others' typing, shown in their blocks ───────────────────────────
   React.useEffect(() => {
     const apply = () => {
-      const drafts = new Map<string, Record<string, string>>()
+      // An agent's text as far as it has typed it; a person's typing over it.
+      const drafts = new Map<string, Record<string, string>>(agentFrame.current?.drafts ?? [])
       for (const p of peers.getPeers()) {
         const t = p.body.typing
         if (!t?.block || !t.field) continue
@@ -120,11 +187,13 @@ function PresenceLayer({ live, peers, sender, selection }: Props) {
       live.setDrafts(drafts)
     }
     apply()
+    applyDrafts.current = apply
     const off = peers.subscribe(apply)
     const offLive = live.subscribe(() => queueMicrotask(apply))
     return () => {
       off()
       offLive()
+      applyDrafts.current = null
       live.setDrafts(new Map())
     }
   }, [live, peers])
@@ -139,27 +208,111 @@ function PresenceLayer({ live, peers, sender, selection }: Props) {
     const draw = (now: number) => {
       const dt = Math.min(100, now - prev)
       prev = now
-      place(layer.current, api, live.getState().view.blocks, peers.getPeers(), shown.current, dt)
+      place(layer.current, api, live.getState().view.blocks, listRef.current, shown.current, dt)
       frame = requestAnimationFrame(draw)
     }
     frame = requestAnimationFrame(draw)
     return () => cancelAnimationFrame(frame)
   }, [anyone, api, live, peers])
+  // An agent's glide and fade go by the clock: placed on a timer too, so a
+  // window that paints no frames (hidden) still has them where they are.
+  const anyAgent = list.some((p) => p.agent)
+  React.useEffect(() => {
+    if (!anyAgent) return
+    const t = setInterval(() => place(layer.current, api, live.getState().view.blocks, listRef.current, shown.current, 0), 50)
+    return () => clearInterval(t)
+  }, [anyAgent, api, live])
   // Marks just drawn go in place at once, so a window that doesn't paint
   // frames (hidden) still has them where they are; cursors already shown
   // keep easing from where they are.
   React.useLayoutEffect(() => {
     place(layer.current, api, live.getState().view.blocks, list, shown.current, 0)
+    if (layer.current && agentFrame.current) placeAgentCarets(layer.current, agentFrame.current, list)
   }, [list, api, live])
 
   return (
     <div ref={layer} data-slot="board-presence" aria-hidden="true">
-      {list.map((p) => (
-        <PeerMarks key={p.peer} peer={p} />
-      ))}
+      <style ref={holdStyle} data-slot="agent-hold" />
+      {list.map((p) => (p.agent ? <AgentMarks key={p.peer} peer={p} /> : <PeerMarks key={p.peer} peer={p} />))}
+      <div data-slot="agent-carets" />
     </div>
   )
 }
+
+/**
+ * An agent's marks: a hollow arrow with a spark, its name and whose it is
+ * on a dashed tag, and a dashed outline on what it just changed. Never a
+ * person's look, and never a person's name alone.
+ */
+function AgentMarks({ peer }: { peer: Peer }) {
+  const { body } = peer
+  const label = agentLabel(peer.agent!)
+  const style = { "--peer": peer.color } as React.CSSProperties
+  return (
+    <div data-slot="presence-peer" data-agent="" data-peer={peer.peer} data-name={peer.name} data-label={label} style={style}>
+      {(body.selection ?? []).map((id) => (
+        <div key={id} data-slot="presence-outline" data-of={id}>
+          <span data-slot="presence-tag">{label}</span>
+        </div>
+      ))}
+      {body.cursor && (
+        <div data-slot="presence-cursor" data-x={body.cursor.x} data-y={body.cursor.y}>
+          <svg width="22" height="22" viewBox="0 0 22 22">
+            <path d="M1.5 1.5 L1.5 15.5 L5.4 12 L8.1 18 L10.6 16.9 L8 11 L13.5 11 Z" fill="white" stroke="var(--peer)" strokeWidth="2" strokeLinejoin="round" />
+            <path d="M17 1 L18.1 3.9 L21 5 L18.1 6.1 L17 9 L15.9 6.1 L13 5 L15.9 3.9 Z" fill="var(--peer)" />
+          </svg>
+          <span data-slot="presence-name">
+            <span data-slot="agent-badge">AI</span>
+            {label}
+          </span>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** The carets where agents are typing in, each in the colour of the agent that changed that block. */
+function placeAgentCarets(layer: HTMLDivElement, f: AgentFrame, peers: Peer[]) {
+  const box = layer.querySelector<HTMLElement>('[data-slot="agent-carets"]')
+  const root = layer.parentElement
+  if (!box || !root) return
+  const rect = root.getBoundingClientRect()
+  const agents = peers.filter((p) => p.agent)
+  const marks: HTMLElement[] = []
+  for (const t of f.typing) {
+    const block = root.querySelector<HTMLElement>(`[data-block="${CSS.escape(t.block)}"]`)
+    const text = f.drafts.get(t.block)?.[t.field]
+    const fields = block ? [...block.querySelectorAll<HTMLElement>(blockTextFields)] : []
+    const n = fields.findIndex((el) => (el as HTMLTextAreaElement).value === text)
+    const who = agents.find((p) => p.body.selection?.includes(t.block)) ?? agents[0]
+    const el = document.createElement("div")
+    el.dataset.slot = "presence-caret"
+    el.dataset.agentTyping = t.block
+    el.dataset.field = t.field
+    el.dataset.text = text ?? ""
+    if (who) el.style.setProperty("--peer", who.color)
+    const at = n >= 0 ? blockCaret(root, { block: t.block, n, caret: t.caret }, rect) : null
+    if (at) {
+      el.style.transform = `translate(${at.x}px, ${at.y}px)`
+      el.style.height = `${at.h}px`
+    } else el.style.display = "none"
+    marks.push(el)
+  }
+  box.replaceChildren(...marks)
+}
+
+/** A block an agent just put waits for its cursor, then fades in; one it moved waits where it was, then slides over. */
+function holdCss(f: AgentFrame) {
+  const sel = (id: string) => `[data-slot="board"] [data-block="${CSS.escape(id)}"]`
+  const rules: string[] = []
+  for (const id of f.hidden) rules.push(`${sel(id)}{opacity:0 !important;pointer-events:none}`)
+  for (const [id, o] of f.fade) rules.push(`${sel(id)}{opacity:${o.toFixed(3)} !important}`)
+  for (const [id, s] of f.shift) rules.push(`${sel(id)}{translate:${s.x.toFixed(1)}px ${s.y.toFixed(1)}px}`)
+  return rules.join("\n")
+}
+
+/** Where each agent's cursor glides from, to, and since when. */
+const glides = new WeakMap<HTMLElement, { from: Point; to: Point; start: number }>()
 
 /** One person's marks: their selection outlines, their caret, their cursor. Placed by `place`. */
 function PeerMarks({ peer }: { peer: Peer }) {
@@ -215,7 +368,26 @@ function place(layer: HTMLDivElement | null, api: BoardApi, blocks: BoardBlocks,
     if (!el) continue
     // The cursor, eased toward where they are.
     const cursor = el.querySelector<HTMLElement>('[data-slot="presence-cursor"]')
-    if (cursor && p.body.cursor) {
+    if (p.agent) {
+      // An agent's glides there in agentGlideMs, from where it was (or, the
+      // first time, from a little up and left of it), and all its marks
+      // fade once it has done nothing for a few seconds.
+      el.style.opacity = String(agentOpacity(p.movedAt, now))
+      if (cursor && p.body.cursor) {
+        const to = p.body.cursor
+        let g = glides.get(cursor)
+        if (!g || g.to.x !== to.x || g.to.y !== to.y) {
+          const from = g ? glide(g.from, g.to, g.start, now) : { x: to.x - 60 / zoom, y: to.y - 45 / zoom }
+          g = { from, to, start: now }
+          glides.set(cursor, g)
+        }
+        const at = glide(g.from, g.to, g.start, now)
+        const s = screen(at)
+        cursor.style.transform = `translate(${s.x}px, ${s.y}px)`
+        cursor.dataset.shownX = at.x.toFixed(1)
+        cursor.dataset.shownY = at.y.toFixed(1)
+      }
+    } else if (cursor && p.body.cursor) {
       const target = p.body.cursor
       const was = shown.get(p.peer)
       const at = was ? ease(was.at, target, dt) : target

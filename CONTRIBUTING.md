@@ -82,6 +82,7 @@ cd frontend && bun run test:gallery && cd ..   # the whiteboard's block gallery:
 cd frontend && bun run test:props-panel && cd ..   # the whiteboard's properties panel; `bun scripts/props-panel-check.tsx --write` rewrites internal/board/testdata/panel-ops.json, which Go's TestPanelOps replays
 cd frontend && bun run test:presence && cd ..   # who's at a shared board: the window's presence parts and text merge
 cd frontend && bun run test:presence-live && cd ..   # two Torus on one shared board in headless Chrome or Edge: cursors, selections, typing, leaving; `bun scripts/presence-live.ts --toru` does it on two real Toru copies (build/bin/toru.exe, the real room)
+cd frontend && bun run test:agent-presence-live && cd ..   # agents at a shared board, live like a person: its cursor glides there, outlines, typing in, fading, the "Show agents' cursors" tickbox; `--toru` does it on two real Toru copies, the agent over real MCP (`toru.exe mcp`)
 go test ./internal/boardshare -run TestRealRoom -count=1 -args -e2e   # shared boards over the real room (needs the internet)
 go build -o build/bin/toru.exe .
 ```

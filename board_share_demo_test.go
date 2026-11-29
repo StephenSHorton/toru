@@ -96,7 +96,9 @@ func TestBoardShareDemo(t *testing.T) {
 			t.Cleanup(func() { share.Stop(); room.Close() })
 		}
 		reg := agentctl.NewRegistry()
-		registerBoardAgentCommands(reg, boardAgentDeps{boards: store})
+		registerBoardAgentCommands(reg, boardAgentDeps{boards: store, agentAt: func(id string, a boardshare.AgentRef, act boardshare.AgentAct) {
+			boardshare.AgentAt(share, id, a, act) // agents show live, as in main.go (whiteboard#69)
+		}})
 		registerBoardShareAgentCommands(reg, share, nil)
 		return &install{store: store, share: share, reg: reg, hub: hub, pres: pres, room: r}
 	}
@@ -189,6 +191,29 @@ func TestBoardShareDemo(t *testing.T) {
 				return
 			}
 			w.WriteHeader(http.StatusNoContent)
+		})
+		// An agent command run as an MCP session would run it (whiteboard#69's
+		// checks, frontend/scripts/agent-presence-live.ts): {client, session,
+		// name, input}.
+		mux.HandleFunc("POST "+prefix+"agent", func(w http.ResponseWriter, r *http.Request) {
+			var x struct {
+				Client  string          `json:"client"`
+				Session string          `json:"session"`
+				Name    string          `json:"name"`
+				Input   json.RawMessage `json:"input"`
+			}
+			if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&x); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			ctx := agentctl.WithSession(agentctl.WithCaller(r.Context(), x.Client), x.Session)
+			out, err := in.reg.Call(ctx, x.Name, x.Input)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(out)
 		})
 		mux.HandleFunc("POST "+prefix+"status", func(w http.ResponseWriter, r *http.Request) {
 			var x struct {
