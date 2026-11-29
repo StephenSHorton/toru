@@ -12,13 +12,16 @@ import {
   agentStageMax,
   agentTypeCapMs,
   agentTypeCps,
+  chatMax,
   colorOf,
+  CursorChat,
   ease,
   glide,
   memoryPresence,
   PresencePeers,
   PresenceSender,
   typedText,
+  type Chat,
   type PeerEvent,
 } from "../src/whiteboard/presence";
 import { mapCaret, merge3, textSplice } from "../src/whiteboard/text-merge";
@@ -189,6 +192,86 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   const text = (link.board().blocks[0].props as { text: string }).text;
   ok("text typed in the properties panel merges with a change that lands first", text === "Plan: ship B" || text === "Plan B: ship", text);
   live.stop();
+}
+
+// The newest presence goes once more a moment after a run of changes stops, in case the room lost it.
+{
+  const sent: string[] = [];
+  const s = new PresenceSender("b", { send: async (_b, body) => void sent.push(body), subscribe: () => () => {} });
+  s.set({ chat: { text: "brb" } });
+  await sleep(100);
+  const first = sent.length;
+  await sleep(450);
+  ok("a change goes at once, then once more about 0.4 s later, and no more", first === 1 && sent.length === 2 && sent[0] === sent[1], sent);
+  await sleep(600);
+  ok("and nothing after that until the heartbeat", sent.length === 2, sent.length);
+  s.stop();
+}
+
+// Cursor chat (whiteboard#66): one short line, Enter sends it up for a moment, it fades after a while with no key, Esc closes it.
+{
+  const chat = new CursorChat({ idleMs: 200, fadeMs: 60, sentMs: 120 });
+  const seen: (Chat | null)[] = [];
+  chat.subscribe(() => seen.push(chat.get()));
+  chat.open();
+  ok("opening shows an empty pill", JSON.stringify(chat.get()) === JSON.stringify({ text: "" }), chat.get());
+  chat.input("h");
+  chat.input("hi");
+  ok("what's typed shows letter by letter", seen.map((c) => c?.text).join("|") === "|h|hi", seen);
+  chat.input("x".repeat(80) + "\nsecond line");
+  ok(`a message is one line of at most ${chatMax} characters`, chat.get()!.text.length === chatMax && !chat.get()!.text.includes("\n"), chat.get()!.text.length);
+  chat.input("hello there");
+  chat.enter();
+  ok("Enter sends the line up and starts a fresh one", chat.get()!.text === "" && chat.get()!.sent === "hello there", chat.get());
+  chat.input("next");
+  await sleep(160);
+  ok("the line sent goes after a moment, the new one stays", chat.get()!.sent === undefined && chat.get()!.text === "next", chat.get());
+  chat.enter();
+  chat.input("third");
+  chat.enter();
+  ok("a second Enter puts the newest line up, only one", chat.get()!.sent === "third" && chat.get()!.text === "", chat.get());
+  await sleep(230);
+  ok("a while after the last key it fades", chat.get()?.fading === true, chat.get());
+  await sleep(90);
+  ok("and then it closes", chat.get() === null);
+  chat.open();
+  await sleep(150);
+  chat.input("still here");
+  await sleep(150);
+  ok("each key keeps it open longer", chat.get()?.text === "still here" && !chat.get()?.fading, chat.get());
+  chat.close();
+  ok("Esc closes it at once", chat.get() === null);
+  await sleep(300);
+  ok("and nothing comes back after", chat.get() === null);
+  chat.stop();
+}
+
+// Someone else's chat, as heard: one short line whatever they sent, and chatting keeps their cursor from fading.
+{
+  let hear: (e: PeerEvent) => void = () => {};
+  let t = 0;
+  const peers = new PresencePeers("b", { send: async () => {}, subscribe: (_b, on) => ((hear = on), () => {}) }, () => t);
+  hear({ board: "b", peer: "p1", name: "Ann", seq: 1, body: { cursor: { x: 1, y: 1 }, chat: { text: "y".repeat(500) + "\n\nmore", sent: "z".repeat(90) } } });
+  const c = peers.getPeers()[0].body.chat!;
+  ok("a chat heard is cut to one short line", c.text.length === chatMax && !c.text.includes("\n") && c.sent!.length === chatMax, c);
+  t = 7000;
+  hear({ board: "b", peer: "p1", name: "Ann", seq: 2, body: { cursor: { x: 1, y: 1 }, chat: { text: "typing" } } });
+  ok("typing in a chat counts as moving: the cursor doesn't fade", peers.getPeers()[0].movedAt === 7000, peers.getPeers()[0].movedAt);
+  ok("an empty open pill is heard as open", (hear({ board: "b", peer: "p1", name: "Ann", seq: 3, body: { cursor: { x: 1, y: 1 }, chat: { text: "" } } }), peers.getPeers()[0].body.chat?.text === ""));
+  peers.stop();
+}
+
+// The chat rides presence: the sender carries it, and an empty `chat` is sent as open.
+{
+  const sent: string[] = [];
+  const s = new PresenceSender("b", { send: async (_b, body) => void sent.push(body), subscribe: () => () => {} });
+  s.set({ chat: { text: "" } });
+  await sleep(60);
+  ok("an open empty pill goes out with the presence", JSON.parse(sent[sent.length - 1]).chat?.text === "", sent);
+  s.set({ chat: null });
+  await sleep(60);
+  ok("a closed one goes out as closed", JSON.parse(sent[sent.length - 1]).chat === null, sent[sent.length - 1]);
+  s.stop();
 }
 
 // ── agents at work (whiteboard#69) ──────────────────────────────────────

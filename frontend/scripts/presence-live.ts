@@ -34,6 +34,12 @@
 //    as a change, with a caret in their colour; two people typing in one
 //    sticky at once both keep every letter, and both Torus end the same.
 // 4. Leaving: closing the board window takes their cursor away.
+// 5. Cursor chat (whiteboard#66): / opens an empty pill on their cursor,
+//    seen by the other; the letters show there as they type; Enter sends
+//    the line up, faded, and starts a fresh one; the pill fades about 5 s
+//    after the last key; ? opens it too and Esc closes it at once; / in a
+//    sticky types itself and opens nothing; and (on real copies) no message
+//    is anywhere in either Toru's files.
 import { createServer } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
@@ -187,6 +193,39 @@ window.__p = {
   },
   caretToEnd: (id) => { const el = __p.field(id); el.focus(); el.setSelectionRange(el.value.length, el.value.length); document.dispatchEvent(new Event('selectionchange')); },
   blur: () => { document.activeElement?.blur?.(); },
+  // A key pressed where the focus is, as the browser sends it: whether the page took it (preventDefault).
+  key: (key, at) => {
+    const el = at || document.activeElement || document.body;
+    const e = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, composed: true, shiftKey: key === '?' });
+    el.dispatchEvent(e);
+    return { prevented: e.defaultPrevented, on: el.tagName };
+  },
+  // This person's own cursor chat.
+  myChat: () => {
+    const c = document.querySelector('[data-slot="cursor-chat"]');
+    const i = c?.querySelector('input');
+    return c ? { text: i.value, focused: document.activeElement === i, fading: c.hasAttribute('data-fading'), sent: c.querySelector('[data-slot="chat-sent"]')?.textContent ?? '' } : null;
+  },
+  // Types into the open pill, one key at a time.
+  chatType: async (text, gap = 70) => {
+    const i = document.querySelector('[data-slot="cursor-chat-input"]');
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    for (const ch of text) {
+      i.dispatchEvent(new KeyboardEvent('keydown', { key: ch, bubbles: true, cancelable: true }));
+      set.call(i, i.value + ch);
+      i.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: ch }));
+      await new Promise((r) => setTimeout(r, gap));
+    }
+  },
+  chatKey: (key) => __p.key(key, document.querySelector('[data-slot="cursor-chat-input"]')),
+  // What this window shows of the other person's chat, by name.
+  peerChat: (name) => {
+    const el = [...document.querySelectorAll('[data-slot="presence-peer"]')].find((e) => e.dataset.name === name);
+    const c = el?.querySelector('[data-slot="presence-chat"]');
+    if (!c) return el?.querySelector('[data-slot="presence-cursor"]') ? { open: false, name: el.querySelector('[data-slot="presence-name"]')?.textContent ?? '' } : null;
+    const line = c.querySelector('[data-slot="chat-line"]').getBoundingClientRect();
+    return { open: true, text: c.dataset.text, sent: c.dataset.sent, fading: c.hasAttribute('data-fading'), lineHeight: line.height, background: getComputedStyle(c.querySelector('[data-slot="chat-line"]')).backgroundColor };
+  },
   // What this window shows of the other person.
   peer: (name) => {
     const el = [...document.querySelectorAll('[data-slot="presence-peer"]')].find((e) => e.dataset.name === name);
@@ -229,7 +268,7 @@ const cleanups: (() => void)[] = [];
 let stopVite: (() => Promise<void>) | null = null;
 let profile = "";
 
-type Rig = { a: Page; b: Page; reopenA: () => Promise<Page>; frames: boolean };
+type Rig = { a: Page; b: Page; reopenA: () => Promise<Page>; frames: boolean; /** Each Toru's own files, on real copies. */ stores?: string[] };
 
 async function toruRig(): Promise<Rig> {
   const { spawnSync } = await import("node:child_process");
@@ -356,6 +395,7 @@ async function toruRig(): Promise<Rig> {
     a,
     b,
     frames: false,
+    stores: copies.map((c) => c.dir),
     reopenA: async () => {
       // Stephen opens the board again: a new window.
       ctl(stephen, "board.open", { id });
@@ -570,8 +610,11 @@ async function typingChecks(from: Page, to: Page, name: string, block: string, w
   const done = await until(`the text to land in ${to.name}`, () => to.evaluate<string>(`__p.text(${JSON.stringify(block)})`), (t) => t === before + words, 4000);
   ok(`${name}'s text lands in ${to.name}`, done === before + words, done);
   await from.evaluate(`__p.blur()`);
-  const gone = await until(`${name}'s caret to go`, () => to.evaluate<PeerView>(`__p.peer(${JSON.stringify(name)})`), (v) => !v?.caret, 3000);
-  ok(`${name}'s caret goes when they stop typing`, !gone?.caret, gone?.caret);
+  const tGone = Date.now();
+  // Waits longer than the check allows, so a late one says how late it was.
+  const gone = await until(`${name}'s caret to go`, () => to.evaluate<PeerView>(`__p.peer(${JSON.stringify(name)})`), (v) => !v?.caret, 10000);
+  const goneMs = Date.now() - tGone;
+  ok(`${name}'s caret goes when they stop typing`, !gone?.caret && goneMs < 3000, { caret: gone?.caret ?? null, ms: goneMs });
 }
 
 async function bothTypeChecks(a: Page, b: Page, block: string) {
@@ -678,6 +721,164 @@ async function labelChecks(from: Page, to: Page, name: string) {
   await from.evaluate(`document.querySelector('[data-tool="select"]').click()`);
 }
 
+type ChatView = { open: boolean; text?: string; sent?: string; fading?: boolean; lineHeight?: number; background?: string; name?: string } | null;
+type MyChat = { text: string; focused: boolean; fading: boolean; sent: string } | null;
+
+/** Cursor chat (whiteboard#66), from one Toru, seen from the other. */
+async function chatChecks(from: Page, to: Page, name: string, words: string[]) {
+  const theirs = () => to.evaluate<ChatView>(`__p.peerChat(${JSON.stringify(name)})`);
+  const mine = () => from.evaluate<MyChat>(`__p.myChat()`);
+  // The pointer on the board, away from the sticky, and no text box focused.
+  await from.evaluate(`__p.blur()`);
+  // The sticky selected, so a key that reached the board could delete it.
+  await from.evaluate(`__p.click('goal')`);
+  const g = await from.evaluate<{ left: number; top: number; width: number; height: number }>(`__p.rect('goal')`);
+  await from.evaluate(`__p.move(${g.left + g.width + 60}, ${g.top + g.height + 40})`);
+  await until(`${name}'s cursor in ${to.name}`, theirs, (v) => !!v, 4000);
+
+  // / opens an empty pill (the board's sharing shows a moment after it opens: press again until it does).
+  const opened = await until(`${from.name}'s pill to open`, async () => { if (!(await mine())) await from.evaluate(`__p.key('/')`); return mine(); }, (v) => !!v, 8000);
+  const me = await mine();
+  ok(`/ opens an empty pill on ${name}'s cursor, with the keys in it`, !!opened && me?.text === "" && me.focused, me);
+  let v = await until(`${name}'s pill in ${to.name}`, theirs, (v) => !!v?.open, 3000);
+  ok(`${to.name} sees the empty pill appear on ${name}'s cursor`, !!v?.open && v.text === "", v);
+
+  // Letter by letter.
+  const typing = from.evaluate(`__p.chatType(${JSON.stringify(words[0])}, 90)`);
+  v = await until(`${name}'s letters in ${to.name}`, theirs, (v) => !!v?.open && (v.text?.length ?? 0) >= 3, 3000);
+  const partway = v;
+  await typing;
+  v = await until(`all of ${name}'s line in ${to.name}`, theirs, (v) => v?.text === words[0], 3000);
+  ok(`${to.name} shows ${name}'s message letter by letter as they type`, !!partway?.text && partway.text.length < words[0].length && words[0].startsWith(partway.text) && v?.text === words[0], { partway: partway?.text, whole: v?.text });
+  ok(`${name}'s message is one line on their cursor, in their colour`, !!v?.lineHeight && v.lineHeight < 30 && v.background !== "rgba(0, 0, 0, 0)", v);
+  ok(`${from.name} shows the same letters in ${name}'s own pill`, (await mine())?.text === words[0], await mine());
+
+  // Keys in the pill are the pill's: none reaches the board's shortcuts (delete, tools, the fit key, Space's hand).
+  const boardNow = `(() => ({ goal: !!__p.block('goal'), blocks: document.querySelectorAll('[data-slot="board-block"]').length, tool: document.querySelector('[data-tool][data-pressed], [data-tool][aria-pressed="true"], [data-tool][data-state="on"]')?.dataset.tool ?? '', world: document.querySelector('[data-slot="board-world"]')?.getAttribute('style') ?? '' }))()`;
+  const before = await from.evaluate<object>(boardNow);
+  const keys = ["Delete", "Backspace", " ", "1", "r", "v", "t", "s", "z"];
+  const cancelled: string[] = [];
+  for (const k of keys) if ((await from.evaluate<{ prevented: boolean }>(`__p.chatKey(${JSON.stringify(k)})`)).prevented) cancelled.push(k);
+  await sleep(300);
+  const after = await from.evaluate<object>(boardNow);
+  ok(`keys typed in ${name}'s pill never reach the board (no delete, no tool change, no zoom), and none is cancelled`, JSON.stringify(before) === JSON.stringify(after) && (await mine()) !== null && cancelled.length === 0, { before, after, cancelled });
+
+  // Enter: the line goes up, faded, and a fresh one starts.
+  const enter = await from.evaluate<{ prevented: boolean }>(`__p.chatKey('Enter')`);
+  v = await until(`${name}'s line sent in ${to.name}`, theirs, (v) => v?.sent === words[0] && v.text === "", 3000);
+  const own = await mine();
+  ok(`Enter sends ${name}'s line up and starts a fresh one, seen in ${to.name}`, enter.prevented && v?.sent === words[0] && v.text === "" && own?.sent === words[0] && own.text === "", { theirs: v, own });
+  v = await until(`${name}'s sent line to go in ${to.name}`, theirs, (v) => !!v?.open && !v.sent, 5000);
+  ok(`the line ${name} sent goes after a moment, and the pill stays`, !!v?.open && !v.sent, v);
+  // A key in the same moment as Enter starts the fresh line, not the old one.
+  const quick = await from.evaluate<MyChat>(`(async () => { await __p.chatType("ok", 0); __p.chatKey('Enter'); await __p.chatType("y", 0); await new Promise((r) => setTimeout(r, 50)); return __p.myChat(); })()`);
+  ok(`a key right after Enter goes on the fresh line in ${name}'s pill`, quick?.text === "y" && quick.sent === "ok", quick);
+
+  // About 5 s after the last key it fades, then closes, and the name comes back.
+  await from.evaluate(`__p.chatType(${JSON.stringify(words[1])}, 60)`);
+  const lastKey = Date.now();
+  // Fading lasts 0.4 s; the real room keeps no order, so that one message can
+  // come after the close and be dropped: the pill then goes without the fade.
+  v = await until(`${name}'s pill to fade in ${to.name}`, theirs, (v) => !!v?.fading || (!!v && !v.open), 8000);
+  const fadedAfter = Date.now() - lastKey;
+  ok(`${name}'s pill fades about 5 s after their last key, in ${to.name}`, !!v && (!!v.fading || !v.open) && fadedAfter > 4300 && fadedAfter < 6500, { fadedAfterMs: fadedAfter, sawFading: !!v?.fading });
+  v = await until(`${name}'s pill to close in ${to.name}`, theirs, (v) => !!v && !v.open, 3000);
+  ok(`then it's gone and ${name}'s cursor is back to normal, with their name`, !!v && !v.open && v.name === name && (await mine()) === null, { theirs: v, own: await mine() });
+
+  // ? opens it too, and Esc closes it at once.
+  await from.evaluate(`__p.key('?')`);
+  await from.evaluate(`__p.chatType("brb", 40)`);
+  await until(`${name}'s pill again in ${to.name}`, theirs, (v) => v?.text === "brb", 3000);
+  await from.evaluate(`__p.chatKey('Escape')`);
+  const ownGone = (await mine()) === null;
+  const t0 = Date.now();
+  v = await until(`${name}'s pill to close at Esc in ${to.name}`, theirs, (v) => !!v && !v.open, 2000);
+  ok(`? opens the pill too, and Esc closes it at once, in ${to.name} as well`, ownGone && !!v && !v.open && Date.now() - t0 < 1500, { ownGone, theirs: v, ms: Date.now() - t0 });
+
+  // In a sticky, / and ? are the sticky's.
+  await from.evaluate(`__p.caretToEnd('goal')`);
+  const inSticky = await from.evaluate<{ prevented: boolean; on: string }>(`__p.key('/')`);
+  const inSticky2 = await from.evaluate<{ prevented: boolean; on: string }>(`__p.key('?')`);
+  await from.evaluate(`__p.type('goal', '/?', 30)`);
+  const text = await from.evaluate<string>(`__p.text('goal')`);
+  ok(`in a sticky, / and ? type themselves and open no pill`, inSticky.on === "TEXTAREA" && !inSticky.prevented && !inSticky2.prevented && (await mine()) === null && text.endsWith("/?"), { inSticky, inSticky2, pill: await mine(), text });
+  // Back as it was.
+  await from.evaluate(`(async () => { const el = __p.field('goal'); const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; set.call(el, el.value.slice(0, -2)); el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' })); })()`);
+  await from.evaluate(`__p.blur()`);
+  await sleep(400);
+}
+
+/** Real key events (the browser's own, sent over DevTools, not the OS): / opens, letters and a space land, Enter sends, Esc closes. */
+async function trustedKeysCheck(from: Page, to: Page, name: string) {
+  const theirs = () => to.evaluate<ChatView>(`__p.peerChat(${JSON.stringify(name)})`);
+  const mine = () => from.evaluate<MyChat>(`__p.myChat()`);
+  const key = async (key: string, code: string, vk: number, text?: string) => {
+    await from.send("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", key, code, windowsVirtualKeyCode: vk, text, unmodifiedText: text });
+    await from.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: vk });
+  };
+  await from.evaluate(`__p.blur()`);
+  const g = await from.evaluate<{ left: number; top: number; width: number; height: number }>(`__p.rect('goal')`);
+  await from.evaluate(`__p.move(${g.left + g.width + 60}, ${g.top + g.height + 40})`);
+  await key("/", "Slash", 191, "/");
+  const opened = await until(`${name}'s pill from a real /`, mine, (v) => !!v, 3000);
+  ok(`a real / key opens ${name}'s pill, empty (the / isn't typed into it)`, opened?.text === "" && opened.focused, opened);
+  const words = "hi there";
+  for (const ch of words) {
+    if (ch === " ") await key(" ", "Space", 32, " ");
+    else await key(ch, `Key${ch.toUpperCase()}`, ch.toUpperCase().charCodeAt(0), ch);
+    await sleep(50);
+  }
+  const typed = await mine();
+  const seen = await until(`${name}'s real keys in ${to.name}`, theirs, (v) => v?.text === words, 3000);
+  ok(`real letters and a space land in ${name}'s pill and on their cursor in ${to.name}`, typed?.text === words && seen?.text === words, { typed, seen });
+  await key("Enter", "Enter", 13, "\r");
+  const sent = await until(`${name}'s real Enter in ${to.name}`, theirs, (v) => v?.sent === words && v.text === "", 3000);
+  ok(`a real Enter sends ${name}'s line up and starts a fresh one`, sent?.sent === words && sent.text === "", sent);
+  await key("Escape", "Escape", 27);
+  const tEsc = Date.now();
+  const closed = await until(`${name}'s pill to close at a real Esc`, theirs, (v) => !!v && !v.open, 10000);
+  const escMs = Date.now() - tEsc;
+  ok(`a real Esc closes ${name}'s pill at once`, (await mine()) === null && !!closed && !closed.open && escMs < 2000, { closed, ms: escMs });
+}
+
+/** No chat message is in the board, nor (on real copies) anywhere in either Toru's files. */
+async function chatNotSaved(rig: Rig, words: string[]) {
+  const shown = (await rig.a.evaluate<string>(`document.querySelector('[data-slot="board-world"]')?.textContent ?? document.body.textContent`)) + (await rig.b.evaluate<string>(`document.querySelector('[data-slot="board-world"]')?.textContent ?? document.body.textContent`));
+  const onBoard = words.filter((w) => shown.includes(w));
+  let inFiles: string[] = [];
+  if (rig.stores) {
+    const walk = (dir: string): string[] => {
+      let out: string[] = [];
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const f = path.join(dir, e.name);
+        if (e.isDirectory()) out = out.concat(walk(f));
+        else {
+          try {
+            if (fs.statSync(f).size > 64 << 20) continue;
+            const b = fs.readFileSync(f);
+            for (const w of words) if (b.includes(Buffer.from(w, "utf8")) || b.includes(Buffer.from(w, "utf16le"))) out.push(`${f}: ${w}`);
+          } catch {
+            /* held open by the copy: skipped */
+          }
+        }
+      }
+      return out;
+    };
+    for (const d of rig.stores) inFiles = inFiles.concat(walk(d));
+    // A control: the same walk finds the board's own text in the board's owner's files.
+    const control = "Goal: build this board together";
+    const hits = (dir: string) => {
+      words.push(control);
+      const found = walk(dir).filter((h) => h.endsWith(control));
+      words.pop();
+      return found.length;
+    };
+    const controls = rig.stores.map(hits);
+    ok("the file scan works: it finds the board's own text in Stephen's Toru's files", controls[0] > 0, { filesWithBoardText: controls });
+  }
+  ok(`no chat message is on the board${rig.stores ? " or anywhere in either Toru's files" : ""}`, onBoard.length === 0 && inFiles.length === 0, { onBoard, inFiles: inFiles.slice(0, 5) });
+}
+
 async function leavingCheck(from: Page, to: Page, name: string) {
   await from.close();
   // Well inside the 9 s a window waits for someone not heard from: their going is said, not timed out.
@@ -705,6 +906,11 @@ async function main() {
   await bothTypeChecks(a, b, "goal");
   await apartTypeChecks(a, b, "goal");
   await labelChecks(a, b, "Stephen");
+  const chatWords = ["Hello from Stephen", "zq-stephen-7", "Blake here, hi", "zq-blake-9"];
+  await chatChecks(a, b, "Stephen", chatWords.slice(0, 2));
+  await chatChecks(b, a, "Blake", chatWords.slice(2));
+  await trustedKeysCheck(a, b, "Stephen");
+  await chatNotSaved(rig, [...chatWords, "hi there"]);
   if (frames) await fadeCheck(b, "Stephen");
   await leavingCheck(a, b, "Stephen");
   a = await rig.reopenA();
@@ -729,12 +935,12 @@ async function main() {
 
 // A run that hangs fails instead of holding things up.
 const overall = setTimeout(() => {
-  ok("the run finished within 5 minutes", false);
+  ok("the run finished within 7 minutes", false);
   console.log(`
 presence-live: ${pass} passed, ${fail} failed`);
   for (const p of procs) p.kill();
   process.exit(1);
-}, 300_000);
+}, 420_000);
 try {
   await main();
   clearTimeout(overall);

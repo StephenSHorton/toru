@@ -9,8 +9,8 @@
 // never a change: nothing here goes through the live board's ops.
 //
 // What's sent (PresenceBody) is the window's own: Go only carries it.
-// whiteboard#66's cursor chat adds `message` to it, which the layer shows
-// beside the cursor.
+// whiteboard#66's cursor chat adds `chat` to it: a short message on the
+// person's cursor (CursorChat, below), which the layer shows beside it.
 
 /** A point on the board, in canvas units. */
 type Point = { x: number; y: number }
@@ -44,9 +44,17 @@ type PresenceBody = {
   /** The line they have picked, by id (whiteboard#78): a line is picked on its own, never with blocks. */
   line?: string | null
   typing?: Typing | null
-  /** A short message on their cursor (whiteboard#66). */
-  message?: string
+  /** Their cursor chat, while it's open (whiteboard#66). */
+  chat?: Chat | null
 }
+
+/**
+ * A cursor chat that's open: the line being typed (`text`, "" for an empty
+ * pill), the line just sent with Enter (`sent`, for a moment), and whether
+ * it's fading out (`fading`) after a while with no key. The sender's own
+ * timers say all three; whoever sees it only shows what it says.
+ */
+type Chat = { text: string; sent?: string; fading?: boolean }
 
 /**
  * Says a presence is an agent's, not a person's (whiteboard#69), as Go's
@@ -150,6 +158,10 @@ function memoryPresence() {
 const sendEvery = 1000 / 30
 /** While the window is open, presence goes again this often, so others know it's still there. */
 const heartbeatMs = 2500
+/** After a run of changes, the newest goes once more this long after (in case the room lost it). */
+const settleMs = 400
+/** The longest one send waits for the one before it to finish. */
+const sendWaitMs = 1000
 
 /**
  * The person's presence, sent as it changes: at most 30 times a second,
@@ -161,6 +173,12 @@ class PresenceSender {
   private lastAt = 0
   private timer: ReturnType<typeof setTimeout> | null = null
   private beat: ReturnType<typeof setInterval> | null = null
+  private settle: ReturnType<typeof setTimeout> | null = null
+  // One send at a time, the newest waiting its turn: Go numbers presence in
+  // the order it arrives, so two sends in flight at once could land the
+  // older one last and show it as the newest.
+  private inFlight = false
+  private waiting: string | null = null
   private stopped = false
   private board: string
   private link: PresenceLink
@@ -199,7 +217,17 @@ class PresenceSender {
     if (json === this.sent && !again) return
     this.sent = json
     this.lastAt = Date.now()
-    void this.link.send(this.board, json).catch(() => {})
+    this.push(json)
+    // The room can lose a message: the newest goes once more a moment after
+    // a run of changes stops, so the last letter typed, a caret going or a
+    // chat closing shows in well under a second, not at the next heartbeat.
+    if (this.settle) clearTimeout(this.settle)
+    this.settle = again
+      ? null
+      : setTimeout(() => {
+          this.settle = null
+          this.flush(true)
+        }, settleMs)
   }
 
   /** The person left the board: says so, once, and stops. */
@@ -208,7 +236,27 @@ class PresenceSender {
     this.stopped = true
     if (this.timer) clearTimeout(this.timer)
     if (this.beat) clearInterval(this.beat)
+    if (this.settle) clearTimeout(this.settle)
+    // At once, as the window may be going (pagehide waits for nothing); and,
+    // if a send was still on its way, once more after it, so it can't land last.
     void this.link.send(this.board, "").catch(() => {})
+    if (this.inFlight) this.waiting = ""
+  }
+
+  private push(body: string) {
+    if (this.inFlight) {
+      this.waiting = body
+      return
+    }
+    this.inFlight = true
+    // A send that hangs holds the next one up for a second at most.
+    void Promise.race([this.link.send(this.board, body).catch(() => {}), new Promise((r) => setTimeout(r, sendWaitMs))])
+      .finally(() => {
+        this.inFlight = false
+        const next = this.waiting
+        this.waiting = null
+        if (next !== null) this.push(next)
+      })
   }
 }
 
@@ -297,8 +345,14 @@ class PresencePeers {
       this.changed()
       return
     }
-    const body = e.body ?? {}
-    const moved = !was || JSON.stringify(was.body.cursor) !== JSON.stringify(body.cursor) || JSON.stringify(was.body.typing) !== JSON.stringify(body.typing)
+    const body = { ...(e.body ?? {}) }
+    // A chat from someone else is one short line, whatever they sent.
+    if (body.chat) body.chat = chatLine(body.chat)
+    const moved =
+      !was ||
+      JSON.stringify(was.body.cursor) !== JSON.stringify(body.cursor) ||
+      JSON.stringify(was.body.typing) !== JSON.stringify(body.typing) ||
+      JSON.stringify(was.body.chat) !== JSON.stringify(body.chat)
     this.peers.set(e.peer, {
       peer: e.peer,
       name: e.name || "Someone",
@@ -354,6 +408,130 @@ class PresencePeers {
   stop() {
     this.off()
     clearInterval(this.sweep)
+  }
+}
+
+// ── cursor chat (whiteboard#66) ─────────────────────────────────────────
+
+/** A chat message is one short line: at most this many characters (as Figma's). */
+const chatMax = 52
+/** The pill fades this long after the last key, */
+const chatIdleMs = 5000
+/** over this long, then closes. */
+const chatFadeMs = 400
+/** A line sent with Enter shows above the pill this long. */
+const chatSentMs = 2500
+
+/** One line, at most chatMax characters: no line breaks, never a paragraph. */
+function chatText(text: unknown): string {
+  return [...String(text ?? "").replace(/[\r\n\t]/g, " ")].slice(0, chatMax).join("")
+}
+
+/** A chat as heard from someone, cut to what's shown. */
+function chatLine(c: Chat): Chat {
+  const out: Chat = { text: chatText(c.text) }
+  if (c.sent) out.sent = chatText(c.sent)
+  if (c.fading) out.fading = true
+  return out
+}
+
+type ChatTimes = { idleMs?: number; fadeMs?: number; sentMs?: number }
+
+/**
+ * This person's cursor chat: open, typed into, sent with Enter, faded
+ * after a while with no key, closed with Esc. It's never saved: it lives in
+ * this window and in the presence it sends, and nowhere else.
+ */
+class CursorChat {
+  private chat: Chat | null = null
+  private idle: ReturnType<typeof setTimeout> | null = null
+  private fade: ReturnType<typeof setTimeout> | null = null
+  private sentTimer: ReturnType<typeof setTimeout> | null = null
+  private listeners = new Set<() => void>()
+  private times: Required<ChatTimes>
+
+  constructor(times: ChatTimes = {}) {
+    this.times = { idleMs: chatIdleMs, fadeMs: chatFadeMs, sentMs: chatSentMs, ...times }
+  }
+
+  get = () => this.chat
+  isOpen = () => this.chat !== null
+  subscribe = (l: () => void) => {
+    this.listeners.add(l)
+    return () => void this.listeners.delete(l)
+  }
+
+  /** Opens an empty pill (or keeps the open one), as a key does. */
+  open() {
+    this.set(this.chat ? { ...this.chat, fading: undefined } : { text: "" })
+    this.keyed()
+  }
+
+  /** What's typed in the pill now. */
+  input(text: string) {
+    if (!this.chat) return
+    this.set({ ...this.chat, text: chatText(text), fading: undefined })
+    this.keyed()
+  }
+
+  /** Enter: the line goes up, faded, for a moment, and a fresh one starts. */
+  enter() {
+    if (!this.chat) return
+    const line = this.chat.text.trim()
+    if (line) {
+      this.set({ text: "", sent: line })
+      if (this.sentTimer) clearTimeout(this.sentTimer)
+      this.sentTimer = setTimeout(() => {
+        this.sentTimer = null
+        if (this.chat?.sent === line) this.set({ ...this.chat, sent: undefined })
+      }, this.times.sentMs)
+    } else this.set({ ...this.chat, fading: undefined })
+    this.keyed()
+  }
+
+  /** A key that isn't text (an arrow, Backspace on an empty pill): it stays open. */
+  touch() {
+    if (!this.chat) return
+    if (this.chat.fading) this.set({ ...this.chat, fading: undefined })
+    this.keyed()
+  }
+
+  /** Esc, a press elsewhere or leaving the board: closed at once. */
+  close() {
+    this.clear()
+    if (this.chat) this.set(null)
+  }
+
+  private keyed() {
+    if (this.idle) clearTimeout(this.idle)
+    if (this.fade) clearTimeout(this.fade)
+    this.fade = null
+    this.idle = setTimeout(() => {
+      this.idle = null
+      if (!this.chat) return
+      this.set({ ...this.chat, fading: true })
+      this.fade = setTimeout(() => this.close(), this.times.fadeMs)
+    }, this.times.idleMs)
+  }
+
+  private clear() {
+    for (const t of [this.idle, this.fade, this.sentTimer]) if (t) clearTimeout(t)
+    this.idle = this.fade = this.sentTimer = null
+  }
+
+  private set(chat: Chat | null) {
+    if (chat) {
+      if (chat.sent === undefined) delete chat.sent
+      if (!chat.fading) delete chat.fading
+    }
+    this.chat = chat
+    for (const l of this.listeners) l()
+  }
+
+  stop() {
+    this.clear()
+    this.chat = null
+    this.listeners.clear()
   }
 }
 
@@ -544,10 +722,14 @@ export {
   agentTypeCapMs,
   agentTypeCps,
   AgentStage,
+  chatLine,
+  chatMax,
+  chatText,
   glide,
   type AgentFrame,
   type AgentInfo,
   colorOf,
+  CursorChat,
   cursorOpacity,
   ease,
   httpPresence,
@@ -556,6 +738,7 @@ export {
   PresenceSender,
   typedText,
   wailsPresence,
+  type Chat,
   type Peer,
   type PeerEvent,
   type Point,

@@ -93,7 +93,15 @@ type presenceOut struct {
 	timer   *time.Timer
 	seq     int64
 	sent    int // presence messages sent, for tests
+	// closed: when each board's window closed (by this Toru's id for it).
+	// A presence its window sent just before closing can still be on its way
+	// and land after the "gone"; for a moment it's dropped (BoardClosed).
+	closed map[string]time.Time
 }
+
+// closedGrace is how long after a board's window closes a late presence from
+// it is dropped. A window opened again sends within its heartbeat anyway.
+const closedGrace = 1500 * time.Millisecond
 
 // outKey is whose presence is waiting: the person's (agent "") or one
 // agent's, on one board.
@@ -123,6 +131,14 @@ func (s *ShareService) Presence(id string, body string) error {
 	if !gone && (!json.Valid(raw) || !bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{"))) {
 		return errPresenceJSON
 	}
+	if !gone {
+		s.pres.mu.Lock()
+		at, closed := s.pres.closed[id]
+		s.pres.mu.Unlock()
+		if closed && time.Since(at) < closedGrace {
+			return nil
+		}
+	}
 	k, ok := s.sharedKey(id)
 	if !ok {
 		return nil
@@ -133,6 +149,25 @@ func (s *ShareService) Presence(id string, body string) error {
 	}
 	s.queuePresence(outKey{key: k}, m)
 	return nil
+}
+
+// BoardClosed says board id's window closed: the person has gone from it,
+// and a presence from that window still on its way is dropped for a moment
+// (closedGrace), so it can't land after the "gone" and bring them back.
+func (s *ShareService) BoardClosed(id string) {
+	s.pres.mu.Lock()
+	if s.pres.closed == nil {
+		s.pres.closed = map[string]time.Time{}
+	}
+	now := time.Now()
+	for b, at := range s.pres.closed {
+		if now.Sub(at) >= closedGrace {
+			delete(s.pres.closed, b)
+		}
+	}
+	s.pres.closed[id] = now
+	s.pres.mu.Unlock()
+	_ = s.Presence(id, "")
 }
 
 // sharedKey is board id's key in the room: this Toru's own shared board,

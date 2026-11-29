@@ -405,15 +405,33 @@ type, in that person's colour with their name.
 - **How it travels.** The window (`PresenceLayer.tsx`, `presence.ts`) sends
   its person's presence to Go's `ShareService.Presence`
   (`internal/boardshare/presence.go`) as an opaque JSON body (whiteboard#66's
-  cursor chat adds `message`, which the layer shows under the name). Go
+  cursor chat adds `chat`, below). Go
   sends it to the room as a `here` message beside the board's changes, at
   most 30 a second for the whole Toru, newest wins, skipping the queue
   changes wait in; the window also sends at most 30 a second, only when
-  something changed, and again every 2.5 s. Each `here` has a count, so a
+  something changed, once more 0.4 s after a run of changes stops (the
+  room can lose a message: the last letter or a chat closing still shows
+  at once), and again every 2.5 s. It sends one at a time, the newest
+  waiting its turn (a second at most), because Go numbers them as they
+  arrive; and for 1.5 s after a board's window closes, Go drops anything
+  still on its way from it (`BoardClosed`), so it can't land after the
+  "gone". Each `here` has a count, so a
   late one is dropped. Others' Torus hand it to their window for that board
   (`board:presence`), naming the sender from the room, and only from the
   board's owner or someone whose hello says they joined it. A window not
   heard from for 9 s, or that says it closed, is gone.
+- **Cursor chat (built, whiteboard#66).** As Figma's: on a shared board,
+  `/` or `?` (while no text box has focus; in a sticky or any text field
+  they type themselves) opens a pill on the person's pointer, and what they
+  type shows there for everyone, letter by letter, in their colour, in
+  place of their name. A message is one line of at most 52 characters,
+  never wrapped. Enter sends it: it moves up above the pill, faded, for
+  2.5 s, and a fresh line starts. The pill fades 5 s after the last key and
+  closes; Esc or a press elsewhere on the board closes it at once. While
+  it's open, its keys never reach the board's shortcuts. It travels in
+  presence as `chat: { text, sent?, fading? }`, set by the sender's own
+  timers (`CursorChat` in `presence.ts`); others only show what it says, cut
+  to one short line. Like the rest of presence it is never saved.
 - **Never saved.** Presence never goes through the store: not in the board
   file, the undo history or an export (`TestPresenceCap` checks the board's
   files byte for byte and its revs).
@@ -422,7 +440,7 @@ type, in that person's colour with their name.
   window's parts); `bun run test:presence-live` (two Torus in one room,
   each window in headless Edge or Chrome, driven by synthetic events in the
   page: cursors, glide, hiding, fading, selections, typing, two people in one
-  sticky, labels, closing, each seen from the other);
+  sticky, labels, cursor chat, closing, each seen from the other);
   `bun scripts/presence-live.ts --toru` runs the same on two real Toru
   copies (`build/bin/toru.exe` started twice with `TORU_PROFILE`,
   `TORU_TEST_QUIET=1` and `--mute-audio`, hidden windows, the real room).

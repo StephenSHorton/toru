@@ -317,7 +317,7 @@ func main() {
 	windowsSvc.app = app
 	windowsSvc.quiet = testQuiet
 	// A board window closing: the others at a shared board see its person go.
-	windowsSvc.boardClosed = func(id string) { _ = boardShareSvc.Presence(id, "") }
+	windowsSvc.boardClosed = func(id string) { boardShareSvc.BoardClosed(id) }
 	windowsSvc.overlay = overlaySvc
 	updateSvc.SetApp(app)
 	settingsSvc.app = app // for app.Autostart (launch-at-login)

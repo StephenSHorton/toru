@@ -24,11 +24,11 @@
          each window shows the other person's live (whiteboard#65). -->
     <main>
       <section>
-        <header><b>Stephen's Toru</b><span>sees Blake's cursor, selection and typing</span></header>
+        <header><b>Stephen's Toru</b><span>sees Blake's cursor, selection, typing and chat</span></header>
         <div class="frame"><iframe id="stephen" title="Stephen's Toru" src="/?view=whiteboard&id=brd-demo&link=http"></iframe></div>
       </section>
       <section>
-        <header><b>Blake's Toru</b><span>sees Stephen's cursor, selection and typing, and his Claude at work</span></header>
+        <header><b>Blake's Toru</b><span>sees Stephen's cursor, selection, typing and chat, and his Claude at work</span></header>
         <div class="frame"><iframe id="blake" title="Blake's Toru" src="/?view=whiteboard&id=brd-demo&link=http&base=/__board/live-b"></iframe></div>
       </section>
     </main>
@@ -95,6 +95,24 @@
             ev(el, "pointerdown", o); ev(el, "pointerup", { ...o, buttons: 0 }); ev(el, "click", { ...o, buttons: 0 });
           },
           blur: () => doc().activeElement?.blur?.(),
+          // Cursor chat (whiteboard#66): a key where the focus is, and letters typed into the pill.
+          key(key, at) {
+            const el = at || doc().activeElement || doc().body;
+            el.dispatchEvent(new (w().KeyboardEvent)("keydown", { key, bubbles: true, cancelable: true, shiftKey: key === "?" }));
+          },
+          chatKey(key) {
+            this.key(key, doc().querySelector('[data-slot="cursor-chat-input"]'));
+          },
+          async chat(text, gap = 110) {
+            const i = doc().querySelector('[data-slot="cursor-chat-input"]');
+            if (!i) return;
+            const set = Object.getOwnPropertyDescriptor(w().HTMLInputElement.prototype, "value").set;
+            for (const ch of text) {
+              set.call(i, i.value + ch);
+              i.dispatchEvent(new (w().InputEvent)("input", { bubbles: true, inputType: "insertText", data: ch }));
+              await sleep(gap);
+            }
+          },
           // Fits the board in the window (the 1 key), so both blocks show beside the panels.
           fit() {
             const bd = board();
@@ -110,6 +128,35 @@
       s.fit();
       b.fit();
       await sleep(300);
+      // ?chat=quick, fade or esc: one part of the cursor chat, played at
+      // once and once only (short enough for a recording of a few seconds).
+      const part = new URLSearchParams(location.search).get("chat");
+      if (part) {
+        const g = s.center("goal");
+        const p = b.center("plan");
+        s.blur(); b.blur();
+        if (part === "esc") {
+          await b.glide({ x: p.x - 230, y: p.y + 70 }, 300);
+          b.key("?");
+          await sleep(500);
+          await b.chat("Sounds good!", 70);
+          await sleep(1500);
+          b.chatKey("Escape");
+        } else {
+          await s.glide({ x: g.x - 30, y: g.y + 150 }, 300);
+          s.key("/");
+          await sleep(500);
+          if (part === "fade") await s.chat("Back in a minute", 60);
+          else {
+            await s.chat("Shall we start with the goal?", 45);
+            await sleep(700);
+            s.chatKey("Enter");
+            await s.chat("I'll take the plan", 60);
+          }
+        }
+        // Once only: the loop below never starts.
+        await new Promise(() => {});
+      }
       // ?scene=picked: one still scene, for a picture (whiteboard#78). Stephen
       // picks the line, Blake selects the turned block; each sees the other's.
       if (new URLSearchParams(location.search).get("scene") === "picked") {
@@ -150,6 +197,28 @@
         // Stephen points at his sticky and selects it; Blake points at the plan.
         const g = s.center("goal");
         const p = b.center("plan");
+        // Cursor chat first: Stephen presses / on an open spot, says
+        // something, sends it with Enter and starts another line, which
+        // fades on its own 5 s after his last key. Then Blake answers with ?
+        // and closes his with Esc. (One at a time: both Torus share this
+        // page, so a pill taking the keys in one takes the focus from the
+        // other's window, which hides its pointer.)
+        s.blur(); b.blur();
+        await s.glide({ x: g.x - 30, y: g.y + 150 }, 600);
+        s.key("/");
+        await sleep(900);
+        await s.chat("Shall we start with the goal?");
+        await sleep(900);
+        s.chatKey("Enter");
+        await s.chat("I'll take the plan");
+        await sleep(6200);
+        await b.glide({ x: p.x - 230, y: p.y + 70 }, 600);
+        b.key("?");
+        await sleep(700);
+        await b.chat("Sounds good!");
+        await sleep(1800);
+        b.chatKey("Escape");
+        await sleep(1200);
         await Promise.all([s.glide(g, 700), b.glide({ x: p.x + 40, y: p.y + 30 }, 700)]);
         s.select("goal");
         await sleep(300);
