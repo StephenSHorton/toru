@@ -3,6 +3,7 @@ package stream
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -19,17 +20,15 @@ import (
 // TestLateSaveStaysInItsFolder is that sequence: a delayed save that fires
 // after %APPDATA% has changed must still go to the file the service loaded.
 func TestLateSaveStaysInItsFolder(t *testing.T) {
-	own, other := t.TempDir(), t.TempDir()
-	t.Setenv("APPDATA", own)
-	t.Setenv("XDG_CONFIG_HOME", own)
+	own := useConfigDir(t, t.TempDir())
+	other := t.TempDir()
 	s := NewService()
 	defer s.Shutdown()
 	if _, err := s.SetPeerVolume("friend", 150); err != nil { // saves 400ms later
 		t.Fatal(err)
 	}
 	// What t.Setenv's cleanup does when the test ends: the folder moves.
-	t.Setenv("APPDATA", other)
-	t.Setenv("XDG_CONFIG_HOME", other)
+	other = useConfigDir(t, other)
 	time.Sleep(900 * time.Millisecond)
 
 	if _, err := os.Stat(filepath.Join(other, "toru", "stream.json")); !os.IsNotExist(err) {
@@ -39,6 +38,24 @@ func TestLateSaveStaysInItsFolder(t *testing.T) {
 	if got.PeerVolumes["friend"] != 150 {
 		t.Fatalf("the late save didn't reach the service's own file: %+v", got.PeerVolumes)
 	}
+}
+
+// useConfigDir points os.UserConfigDir at a folder under dir for the rest of
+// the test: APPDATA on Windows, XDG_CONFIG_HOME on Linux, HOME on macOS
+// (where it is $HOME/Library/Application Support). It returns that config
+// folder, the one Toru's "toru" folder goes in.
+func useConfigDir(t *testing.T, dir string) string {
+	t.Helper()
+	t.Setenv("APPDATA", dir)
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	if runtime.GOOS == "darwin" {
+		t.Setenv("HOME", dir)
+	}
+	cfg, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
 }
 
 // writeStreamJSON writes a stream.json as an older Toru left it.
@@ -58,9 +75,7 @@ func writeStreamJSON(t *testing.T, dir, body string) string {
 // start after an update (NewService over the old file, the volume save,
 // Shutdown, start again) and checks the name and room the person set stay.
 func TestSavedNameSurvivesUpdate(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("APPDATA", dir)
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	dir := useConfigDir(t, t.TempDir())
 	t.Setenv("USERNAME", "Steve") // the default must not win over a saved name
 	code, ok := NormalizeCode(strings.Repeat(codeAlphabet[:1], codeLen))
 	if !ok {
@@ -100,9 +115,7 @@ func TestDefaultNameOnlyWhenNoneSaved(t *testing.T) {
 		{"a saved name", `{"name":"Stephen"}`, "Stephen"},
 	} {
 		t.Run(c.desc, func(t *testing.T) {
-			dir := t.TempDir()
-			t.Setenv("APPDATA", dir)
-			t.Setenv("XDG_CONFIG_HOME", dir)
+			dir := useConfigDir(t, t.TempDir())
 			if c.file != "" {
 				writeStreamJSON(t, dir, c.file)
 			}
