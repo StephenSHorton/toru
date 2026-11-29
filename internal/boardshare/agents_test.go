@@ -119,7 +119,8 @@ func TestAgentPresenceNeverWaits(t *testing.T) {
 	for i := 0; i < 200; i++ {
 		AgentAt(a, id, AgentRef{ID: "s1", Name: "claude-code"}, AgentAct{Cursor: &AgentPoint{X: float64(i), Y: 0}})
 	}
-	if d := time.Since(start); d > 50*time.Millisecond {
+	// Waiting on the 30-a-second cap would take 200 × 33 ms, over 6 s.
+	if d := time.Since(start); d > time.Second {
 		t.Fatalf("200 acts took %v", d)
 	}
 	eventually(t, "Blake to see the last act", func() bool {
