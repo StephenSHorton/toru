@@ -87,6 +87,13 @@
             await sleep(50);
             el.blur();
           },
+          // A press on a line's middle picks it (whiteboard#78).
+          pickLine() {
+            const el = doc().querySelector('[data-slot="board-line-hit"]');
+            const at = el.getPointAtLength(el.getTotalLength() / 2).matrixTransform(el.getScreenCTM());
+            const o = { clientX: at.x, clientY: at.y, button: 0, buttons: 1 };
+            ev(el, "pointerdown", o); ev(el, "pointerup", { ...o, buttons: 0 }); ev(el, "click", { ...o, buttons: 0 });
+          },
           blur: () => doc().activeElement?.blur?.(),
           // Cursor chat (whiteboard#66): a key where the focus is, and letters typed into the pill.
           key(key, at) {
@@ -148,6 +155,15 @@
           }
         }
         // Once only: the loop below never starts.
+        await new Promise(() => {});
+      }
+      // ?scene=picked: one still scene, for a picture (whiteboard#78). Stephen
+      // picks the line, Blake selects the turned block; each sees the other's.
+      if (new URLSearchParams(location.search).get("scene") === "picked") {
+        const t = b.center("turned");
+        await Promise.all([s.glide({ x: s.center("goal").x + 200, y: s.center("goal").y + 60 }, 300), b.glide({ x: t.x + 30, y: t.y + 40 }, 300)]);
+        s.pickLine();
+        b.select("turned");
         await new Promise(() => {});
       }
       for (;;) {

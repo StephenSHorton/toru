@@ -1,6 +1,6 @@
 // Package testenv keeps a test binary away from the person's real Toru
 // settings. Main points %APPDATA% (and XDG_CONFIG_HOME, which
-// os.UserConfigDir reads off Windows) at a throwaway folder for the whole
+// os.UserConfigDir reads on Linux, and HOME on macOS) at a throwaway folder for the whole
 // run, before any test starts, so a settings file can't be found in, or
 // written to, the real %APPDATA%\toru, even by a timer that fires after a
 // test's own t.Setenv has been undone (whiteboard#77).
@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -33,6 +34,11 @@ func Main(m *testing.M) int {
 	defer os.RemoveAll(dir)
 	os.Setenv("APPDATA", dir)
 	os.Setenv("XDG_CONFIG_HOME", dir)
+	if runtime.GOOS == "darwin" {
+		// macOS's os.UserConfigDir is $HOME/Library/Application Support,
+		// which neither variable above moves.
+		os.Setenv("HOME", dir)
+	}
 	return m.Run()
 }
 

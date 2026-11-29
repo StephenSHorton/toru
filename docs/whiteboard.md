@@ -412,7 +412,10 @@ type, in that person's colour with their name.
   something changed, once more 0.4 s after a run of changes stops (the
   room can lose a message: the last letter or a chat closing still shows
   at once), and again every 2.5 s. It sends one at a time, the newest
-  waiting its turn, because Go numbers them as they arrive. Each `here` has a count, so a
+  waiting its turn (a second at most), because Go numbers them as they
+  arrive; and for 1.5 s after a board's window closes, Go drops anything
+  still on its way from it (`BoardClosed`), so it can't land after the
+  "gone". Each `here` has a count, so a
   late one is dropped. Others' Torus hand it to their window for that board
   (`board:presence`), naming the sender from the room, and only from the
   board's owner or someone whose hello says they joined it. A window not

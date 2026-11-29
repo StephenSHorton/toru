@@ -41,6 +41,8 @@ type PresenceBody = {
   cursor?: Point | null
   /** What they have selected, by id. */
   selection?: string[]
+  /** The line they have picked, by id (whiteboard#78): a line is picked on its own, never with blocks. */
+  line?: string | null
   typing?: Typing | null
   /** Their cursor chat, while it's open (whiteboard#66). */
   chat?: Chat | null
@@ -149,6 +151,8 @@ const sendEvery = 1000 / 30
 const heartbeatMs = 2500
 /** After a run of changes, the newest goes once more this long after (in case the room lost it). */
 const settleMs = 400
+/** The longest one send waits for the one before it to finish. */
+const sendWaitMs = 1000
 
 /**
  * The person's presence, sent as it changes: at most 30 times a second,
@@ -236,9 +240,8 @@ class PresenceSender {
       return
     }
     this.inFlight = true
-    void this.link
-      .send(this.board, body)
-      .catch(() => {})
+    // A send that hangs holds the next one up for a second at most.
+    void Promise.race([this.link.send(this.board, body).catch(() => {}), new Promise((r) => setTimeout(r, sendWaitMs))])
       .finally(() => {
         this.inFlight = false
         const next = this.waiting

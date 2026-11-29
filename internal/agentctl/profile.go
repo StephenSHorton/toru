@@ -43,9 +43,9 @@ func ProfileBrowserArgs() []string {
 // TestQuiet is true for a TORU_PROFILE copy started with TORU_TEST_QUIET=1:
 // a copy a test drives on a PC someone is using (frontend/scripts/
 // presence-toru.ts). It opens no home window, installs no global hotkeys,
-// doesn't check for updates, and opens board windows hidden, so it never
-// takes focus or a key from the person at the PC. The installed Toru never
-// reads it.
+// doesn't check for updates, adds no tray icon, and opens board windows
+// hidden, so it never takes focus or a key from the person at the PC. The
+// installed Toru never reads it.
 func TestQuiet() bool {
 	return ProfileSuffix() != "" && os.Getenv("TORU_TEST_QUIET") == "1"
 }

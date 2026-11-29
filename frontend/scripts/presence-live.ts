@@ -15,7 +15,7 @@
 // `--toru` runs the checks on two real Toru copies instead: build/bin/toru.exe
 // (or `--exe <path>`) started twice as test copies (TORU_PROFILE, their own
 // APPDATA and LOCALAPPDATA, TORU_TEST_QUIET=1: no home window, no global
-// hotkeys, board windows hidden; TORU_BROWSER_ARGS="--mute-audio
+// hotkeys, no tray icon, board windows hidden; TORU_BROWSER_ARGS="--mute-audio
 // --remote-debugging-port=..."), driven through their agent pipes (`toru.exe
 // ctl`) and synthetic events in their hidden board windows. They meet in a
 // fresh room on the real brokers, so it needs the internet. A hidden window
@@ -26,7 +26,10 @@
 // 1. The cursor: shows with the person's name and colour where they point,
 //    glides there (positions between the old and new place on the frames
 //    between), hides when the pointer leaves the window, fades when still.
-// 2. The selection: an outline in their colour, with their name.
+// 2. The selection: an outline in their colour, with their name; turned
+//    with a turned block; a line they pick, highlighted along its path in
+//    their colour, with their name, gone when they let go of it
+//    (whiteboard#78).
 // 3. Typing: the letters appear in the other's window before they're sent
 //    as a change, with a caret in their colour; two people typing in one
 //    sticky at once both keep every letter, and both Torus end the same.
@@ -159,6 +162,21 @@ window.__p = {
     el.dispatchEvent(new MouseEvent('click', { ...o, buttons: 0 }));
   },
   field: (id) => __p.block(id).querySelector('textarea'),
+  // The board's lines, by id, and a press on one (as on its middle).
+  lines: () => [...document.querySelectorAll('[data-slot="board-line-hit"]')].map((l) => l.dataset.line),
+  lineRect: (id) => { const r = document.querySelector('[data-slot="board-line-hit"][data-line="' + id + '"]').getBoundingClientRect(); return { left: r.left, top: r.top, width: r.width, height: r.height }; },
+  pickLine: (id) => {
+    const el = document.querySelector('[data-slot="board-line-hit"][data-line="' + id + '"]');
+    const at = el.getPointAtLength(el.getTotalLength() / 2).matrixTransform(el.getScreenCTM());
+    const o = { clientX: at.x, clientY: at.y, bubbles: true, composed: true, button: 0, buttons: 1, pointerId: 1, pointerType: 'mouse', isPrimary: true };
+    el.dispatchEvent(new PointerEvent('pointerdown', o));
+    el.dispatchEvent(new PointerEvent('pointerup', { ...o, buttons: 0 }));
+    el.dispatchEvent(new MouseEvent('click', { ...o, buttons: 0 }));
+  },
+  pickedLine: () => document.querySelector('[data-slot="board-line"][data-selected]') ? true : false,
+  // How far a block is turned (degrees), and its middle on screen.
+  turn: (el) => { const m = new DOMMatrix(getComputedStyle(el).transform === 'none' ? undefined : getComputedStyle(el).transform); const r = parseFloat(getComputedStyle(el).rotate) || 0; return Math.round((Math.atan2(m.b, m.a) * 180 / Math.PI + r) * 10) / 10; },
+  middle: (el) => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; },
   // Types text at the end of a block's text, one key at a time, as input events.
   type: async (id, text, gap = 40) => {
     const el = __p.field(id);
@@ -220,7 +238,8 @@ window.__p = {
     return {
       color: el.style.getPropertyValue('--peer'),
       cursor: c ? { x: +c.dataset.x, y: +c.dataset.y, screenX: cr.left, screenY: cr.top, opacity: +getComputedStyle(c).opacity, name: c.querySelector('[data-slot="presence-name"]')?.textContent, fill: c.querySelector('path')?.getAttribute('fill') } : null,
-      outlines: [...el.querySelectorAll('[data-slot="presence-outline"]')].map((o) => { const r = o.getBoundingClientRect(); return { of: o.dataset.of, tag: o.textContent, left: r.left, top: r.top, width: r.width, height: r.height, border: getComputedStyle(o).borderTopColor }; }),
+      outlines: [...el.querySelectorAll('[data-slot="presence-outline"]')].map((o) => { const r = o.getBoundingClientRect(); return { of: o.dataset.of, tag: o.textContent, left: r.left, top: r.top, width: r.width, height: r.height, border: getComputedStyle(o).borderTopColor, turn: __p.turn(o), middle: __p.middle(o), shown: o.style.display !== 'none' }; }),
+      line: (() => { const l = el.querySelector('[data-slot="presence-line"]'); if (!l || l.style.display === 'none') return null; const p = l.querySelector('path'); const r = p.getBoundingClientRect(); return { of: l.dataset.of, tag: l.textContent, stroke: getComputedStyle(p).stroke, peer: getComputedStyle(l).getPropertyValue('--peer').trim(), left: r.left, top: r.top, width: r.width, height: r.height }; })(),
       caret: caret && caret.style.display !== 'none' ? { block: caret.dataset.block, at: +caret.dataset.caret, left: kr.left, top: kr.top, height: kr.height, color: getComputedStyle(caret).backgroundColor, tag: caret.textContent } : null,
     };
   },
@@ -325,6 +344,8 @@ async function toruRig(): Promise<Rig> {
   const made = ctl(stephen, "board.create", { name: "Presence check", open: true });
   const id = made.id as string;
   ctl(stephen, "board.add", { id, blocks: [{ id: "goal", type: "sticky", x: 80, y: 80, w: 220, h: 170, props: { text: "Goal: build this board together", color: "yellow" } }] });
+  ctl(stephen, "board.add", { id, blocks: [{ id: "turned", type: "sticky", x: 100, y: 430, w: 180, h: 130, rotation: 20, props: { text: "Turned", color: "green" } }] });
+  ctl(stephen, "board.connect", { id, links: [{ from: "goal", to: "turned", fromPort: "bottom", toPort: "top" }] });
   let a = await page(stephen, id, "Stephen's Toru");
   await until("the sticky", () => a.evaluate<boolean>(`!!__p.block('goal')`), (v) => v, 10000);
   await shareUi(a, '[data-share-action="new-room"]');
@@ -476,7 +497,8 @@ async function demoRig(): Promise<Rig> {
 type PeerView = {
   color: string;
   cursor: { x: number; y: number; screenX: number; screenY: number; opacity: number; name: string; fill: string } | null;
-  outlines: { of: string; tag: string; left: number; top: number; width: number; height: number; border: string }[];
+  outlines: { of: string; tag: string; left: number; top: number; width: number; height: number; border: string; turn: number; middle: { x: number; y: number }; shown: boolean }[];
+  line: { of: string; tag: string; stroke: string; peer: string; left: number; top: number; width: number; height: number } | null;
   caret: { block: string; at: number; left: number; top: number; height: number; color: string; tag: string } | null;
 } | null;
 
@@ -535,6 +557,45 @@ async function selectionChecks(from: Page, to: Page, name: string, block: string
   const r = await to.evaluate<{ left: number; top: number; width: number; height: number }>(`__p.rect(${JSON.stringify(block)})`);
   ok(`${to.name} outlines what ${name} selected, with their name`, !!o && o.tag === name && Math.abs(o.left - (r.left - 3)) < 4 && Math.abs(o.width - (r.width + 6)) < 4, { outline: o, block: r });
   ok(`the outline is in ${name}'s colour`, !!o && o.border !== "rgba(0, 0, 0, 0)", o?.border);
+}
+
+// A turned block someone selected: the outline turned with it, about the same middle.
+async function turnedChecks(from: Page, to: Page, name: string, block: string) {
+  await from.evaluate(`__p.click(${JSON.stringify(block)})`);
+  const sel = await until(`${from.name}'s selection`, () => from.evaluate<string[]>(`__p.selected()`), (s) => s.includes(block), 2000);
+  ok(`${from.name} selected the turned block ${block}`, sel.includes(block), sel);
+  const v = await until(`${name}'s outline of ${block}`, () => to.evaluate<PeerView>(`__p.peer(${JSON.stringify(name)})`), (v) => !!v?.outlines.some((o) => o.of === block && o.shown));
+  const o = v?.outlines.find((o) => o.of === block);
+  const b = await to.evaluate<{ turn: number; middle: { x: number; y: number } }>(`({ turn: __p.turn(__p.block(${JSON.stringify(block)})), middle: __p.middle(__p.block(${JSON.stringify(block)})) })`);
+  ok(
+    `${to.name} turns ${name}'s outline with the turned block (same angle, same middle), with their name`,
+    !!o && o.tag === name && b.turn !== 0 && Math.abs(o.turn - b.turn) < 0.5 && Math.hypot(o.middle.x - b.middle.x, o.middle.y - b.middle.y) < 3,
+    { outline: o && { turn: o.turn, middle: o.middle, tag: o.tag }, block: b },
+  );
+}
+
+// A line someone picked: along its path, in their colour, with their name; gone once they pick a block.
+async function lineChecks(from: Page, to: Page, name: string, block: string) {
+  const [id] = await from.evaluate<string[]>(`__p.lines()`);
+  ok(`the board has a line to pick`, !!id, id);
+  if (!id) return;
+  await from.evaluate(`__p.pickLine(${JSON.stringify(id)})`);
+  const picked = await until(`${from.name}'s picked line`, () => from.evaluate<boolean>(`__p.pickedLine()`), (v) => v, 2000);
+  ok(`${from.name} picked the line`, picked);
+  const v = await until(`${name}'s line`, () => to.evaluate<PeerView>(`__p.peer(${JSON.stringify(name)})`), (v) => v?.line?.of === id);
+  const l = v?.line;
+  const r = await to.evaluate<{ left: number; top: number; width: number; height: number }>(`__p.lineRect(${JSON.stringify(id)})`);
+  ok(
+    `${to.name} highlights the line ${name} picked, along its path, with their name`,
+    !!l && l.tag === name && Math.abs(l.left - r.left) < 3 && Math.abs(l.top - r.top) < 3 && Math.abs(l.width - r.width) < 3 && Math.abs(l.height - r.height) < 3,
+    { line: l, board: r },
+  );
+  const rgb = (hex: string) => `rgb(${parseInt(hex.slice(1, 3), 16)}, ${parseInt(hex.slice(3, 5), 16)}, ${parseInt(hex.slice(5, 7), 16)})`;
+  ok(`the line is highlighted in ${name}'s colour`, !!l && !!l.peer && l.stroke === rgb(l.peer), l && { stroke: l.stroke, peer: l.peer });
+  // Picking a block lets go of the line.
+  await from.evaluate(`__p.click(${JSON.stringify(block)})`);
+  const gone = await until(`${name}'s line to go`, () => to.evaluate<PeerView>(`__p.peer(${JSON.stringify(name)})`), (v) => !!v && !v.line, 3000);
+  ok(`the highlight goes once ${name} picks a block instead`, !!gone && !gone.line, gone?.line);
 }
 
 async function typingChecks(from: Page, to: Page, name: string, block: string, words: string) {
@@ -831,6 +892,10 @@ async function main() {
   await cursorChecks(b, a, "Blake", frames);
   await selectionChecks(a, b, "Stephen", "goal");
   await selectionChecks(b, a, "Blake", "goal");
+  await turnedChecks(a, b, "Stephen", "turned");
+  await turnedChecks(b, a, "Blake", "turned");
+  await lineChecks(a, b, "Stephen", "goal");
+  await lineChecks(b, a, "Blake", "goal");
   await typingChecks(a, b, "Stephen", "goal", " and live cursors");
   await typingChecks(b, a, "Blake", "goal", " (Blake typed this)");
   await bothTypeChecks(a, b, "goal");
