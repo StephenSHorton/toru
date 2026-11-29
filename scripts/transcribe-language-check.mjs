@@ -142,7 +142,8 @@ try {
   report.servers = ours().map((p) => p.cmd);
   const list = ctl("transcript.list");
   const live = (list.transcripts ?? list).find?.((t) => t.live) ?? (list.transcripts ?? list)[0];
-  const read = ctl("transcript.read", { id: live.id });
+  // full: the JSON form (the default answer is compact text, for agents).
+  const read = ctl("transcript.read", { id: live.id, full: true });
   report.transcript = live.id;
   report.lines = read.lines.filter((l) => l.kind === "line").map((l) => l.text);
   report.seconds = Math.round((Date.now() - started) / 1000);
