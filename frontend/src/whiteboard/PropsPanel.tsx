@@ -33,6 +33,7 @@ import { subscribeTypes, typesStamp } from "./custom-types";
 import { findItem, type BoardDoc, type DocBlock, type DocFrame, type DocItem, type DocLink, type DocStroke, type ListKey } from "./document";
 import { inkColor, inkColors, inkWidths, tokenWidth } from "./ink";
 import type { DocPatch, LiveBoard } from "./live";
+import { merge3 } from "./text-merge";
 import "./props-panel.css";
 
 type BoardApi = BoardHandle["api"];
@@ -304,12 +305,17 @@ function SchemaSection({ targets, send }: { targets: Target[]; send: Send }) {
     send((doc) =>
       now(doc, targets).map((t) => {
         const props = { ...propsOf(t) };
-        const v = next(props[key]);
+        const was = props[key];
+        const v = next(was);
         if (v === undefined) delete props[key];
         else props[key] = v;
         const err = checkProps(typeOf(t), props);
         if (err) throw new Error(`${blockLabel(typeOf(t), propsOf(t))}: ${err.replace(/^props\./, "")}`);
-        return propsPatch(t, props);
+        const patch = propsPatch(t, props);
+        // Typed text says what it was made on, so the board merges it with
+        // what lands before it does (Go's textmerge.go).
+        if (isTyped(next) && typeof was === "string" && typeof v === "string") patch.textBase = { [t.key === "frames" ? "name" : key]: was };
+        return patch;
       }),
     );
   const label = targets.length === 1 ? blockLabel(typeOf(targets[0]), propsOf(targets[0])) : "selection";
@@ -383,9 +389,10 @@ function Row({ name, mixed, children, htmlFor }: { name: string; mixed?: boolean
  * selection changes under it, to what it was typed for. After it's sent it
  * stays until the value comes back.
  */
-function useDraft(value: string, commit: (text: string) => void) {
+function useDraft(value: string, commit: (text: string, base: string) => void) {
   const scope = React.useContext(DraftScope);
-  const [held, setDraft] = React.useState<{ text: string; sent: boolean; scope: string } | null>(null);
+  // base: the field's text when typing in it began, for the merge with what changed since (text-merge.ts).
+  const [held, setDraft] = React.useState<{ text: string; sent: boolean; scope: string; base: string } | null>(null);
   // A draft from another selection isn't this one's.
   const draft = held && held.scope === scope ? held : null;
   // The draft and commit as last drawn: the commit is the one made with the
@@ -395,7 +402,7 @@ function useDraft(value: string, commit: (text: string) => void) {
     // The selection changed: a draft typed before it goes to what it was typed for.
     const { draft: d, commit: c } = latest.current;
     if (d && d.scope !== scope) {
-      if (!d.sent) c(d.text);
+      if (!d.sent) c(d.text, d.base);
       setDraft(null);
     }
   }, [scope]);
@@ -409,7 +416,7 @@ function useDraft(value: string, commit: (text: string) => void) {
   React.useEffect(
     () => () => {
       const { draft: d, commit: c } = latest.current;
-      if (d && !d.sent) c(d.text);
+      if (d && !d.sent) c(d.text, d.base);
     },
     [],
   );
@@ -417,18 +424,18 @@ function useDraft(value: string, commit: (text: string) => void) {
     text: draft ? draft.text : value,
     /** Typed and not yet sent: Ctrl+Z is the field's own until then (routes/Whiteboard.tsx). */
     dirty: !!draft && !draft.sent,
-    edit: (text: string) => setDraft({ text, sent: false, scope }),
+    edit: (text: string) => setDraft({ text, sent: false, scope, base: draft && !draft.sent ? draft.base : value }),
     done: () => {
       if (!draft || draft.sent) return;
       if (draft.text === value) setDraft(null);
       else {
         setDraft({ ...draft, sent: true });
-        commit(draft.text);
+        commit(draft.text, draft.base);
       }
     },
     /** Sends what's typed and empties the field, for a field that adds (a tag). */
     flush: () => {
-      if (draft && !draft.sent) commit(draft.text);
+      if (draft && !draft.sent) commit(draft.text, draft.base);
       setDraft(null);
     },
     cancel: () => setDraft(null),
@@ -437,12 +444,22 @@ function useDraft(value: string, commit: (text: string) => void) {
 
 const useId = () => React.useId().replaceAll(":", "");
 
+/** A field's change marked as typed text, made on base. */
+function typedText<F extends (was: unknown) => unknown>(base: string, f: F): F {
+  return Object.assign(f, { typedFrom: base });
+}
+const isTyped = (f: unknown) => typeof (f as { typedFrom?: unknown }).typedFrom === "string";
+
 function TextField({ name, label, schema, required, value, nested, onChange }: FieldProps) {
   const id = useId();
   const mixed = value === MIXED;
-  const draft = useDraft(mixed || typeof value !== "string" ? "" : value, (text) => {
-    // An optional field left empty is taken away.
-    void onChange(() => (text === "" && !required ? undefined : text));
+  const draft = useDraft(mixed || typeof value !== "string" ? "" : value, (text, base) => {
+    // An optional field left empty is taken away. What was typed merges with
+    // what changed in the field since typing began, so someone else's words
+    // typed meanwhile stay (whiteboard#65).
+    void onChange(
+      typedText(base, (was) => (text === "" && !required ? undefined : typeof was === "string" && !mixed ? merge3(base, was, text) : text)),
+    );
   });
   // Long text gets a text area; a line, a title or a table cell a field.
   const long = !nested && (schema.maxLength === undefined || schema.maxLength > 1000);
@@ -1042,7 +1059,14 @@ function LinkSection({ doc, link, send, onSelect }: { doc: BoardDoc; link: DocLi
     return id;
   };
   const labelId = useId();
-  const draft = useDraft(link.label ?? "", (text) => void send(() => [{ id: link.id, label: text.trim() ? text : undefined }]));
+  const draft = useDraft(link.label ?? "", (text, base) =>
+    void send((d) => {
+      // Merged with what changed in the label since typing began, as the board will.
+      const was = ((findItem(d, link.id)?.item as DocLink | undefined)?.label ?? "") as string;
+      const label = merge3(base, was, text);
+      return [{ id: link.id, label: label.trim() ? label : undefined, textBase: { label: was } }];
+    }),
+  );
   return (
     <section data-slot="props-panel-section" aria-label="Line">
       <div data-slot="props-panel-ends">

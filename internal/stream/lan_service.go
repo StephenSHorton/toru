@@ -264,7 +264,7 @@ func (l *LanService) SetPolicy(allowServices, mdns bool) LanState {
 	l.s.settings.LanAllowServices, l.s.settings.LanMDNS = allowServices, mdns
 	settings := l.s.settings
 	l.s.mu.Unlock()
-	if err := saveSettings(settings); err != nil {
+	if err := l.s.saveSettings(settings); err != nil {
 		logf("save settings: %v", err)
 	}
 	l.mu.Lock()
@@ -469,7 +469,7 @@ func (l *LanService) setWanted(on bool) {
 	l.s.settings.LanOn = on
 	settings := l.s.settings
 	l.s.mu.Unlock()
-	if err := saveSettings(settings); err != nil {
+	if err := l.s.saveSettings(settings); err != nil {
 		logf("save settings: %v", err)
 	}
 }

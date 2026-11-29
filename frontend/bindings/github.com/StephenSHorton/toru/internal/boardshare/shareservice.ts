@@ -47,6 +47,16 @@ export function Leave(id: string): $CancellablePromise<$models.BoardStatus> {
 }
 
 /**
+ * Presence sends the person's presence on board id (this Toru's id for it)
+ * to the others who have it open. body is the window's JSON object, at most
+ * 16 KB; "" says the person closed the board or left the window. A board
+ * that isn't shared, or a copy no longer following, sends nothing.
+ */
+export function Presence(id: string, body: string): $CancellablePromise<void> {
+    return $Call.ByID(1426852754, id, body);
+}
+
+/**
  * Share puts one of this Toru's boards in the room: everyone in the room
  * can join it, see every change live and make changes, and so can each of
  * their agents.

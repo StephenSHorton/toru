@@ -35,6 +35,8 @@
     "test:blocks": "bun scripts/blocks-check.tsx",
     "test:templates": "bun scripts/templates-check.ts",
     "test:live": "bun scripts/live-check.tsx",
+    "test:presence": "bun scripts/presence-check.ts",
+    "test:presence-live": "bun scripts/presence-live.ts",
     "test:props-panel": "bun scripts/props-panel-check.tsx",
     "test:custom-blocks": "bun scripts/custom-blocks-check.tsx",
     "test:gallery": "bun scripts/gallery-check.tsx"

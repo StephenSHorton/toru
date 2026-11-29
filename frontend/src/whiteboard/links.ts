@@ -9,6 +9,7 @@
 //   for the sample board (no board id) and the window's checks.
 import { findItem, listKeys, put, putTypes, type BoardDoc, type BoardOp, type DocItem, type ListKey } from "./document"
 import type { BoardLink } from "./live"
+import { merge3 } from "./text-merge"
 
 // ── Toru ────────────────────────────────────────────────────────────────
 
@@ -122,6 +123,9 @@ function memoryLink(start: BoardDoc): MemoryLink {
         if (key === "links" && (x as { from: string }).from === (x as { to: string }).to) throw new Error(`link "${x.id}" goes to itself`)
         if (items.some((y) => y.id === x.id)) throw new Error(`the change puts "${x.id}" twice`)
         const was = (b[key] as DocItem[]).find((y) => y.id === x.id)
+        // A typed change merges with what changed since it was typed, as Go's mergeTexts.
+        const base = op.textBase?.[x.id]
+        if (base && was) mergeTyped(key, base, was, x)
         const other = findItem(b, x.id)
         if (other && other.key !== key) throw new Error(`id "${x.id}" is already a ${other.key}`)
         if (!restore) {
@@ -214,6 +218,22 @@ function memoryLink(start: BoardDoc): MemoryLink {
     },
   }
   return link
+}
+
+/** Merges an item's typed fields with the board's, in place, as Go's mergeTexts. */
+function mergeTyped(key: ListKey, base: Record<string, string>, was: DocItem, x: DocItem) {
+  const w = was as unknown as Record<string, unknown>
+  const n = x as unknown as Record<string, unknown>
+  if (key === "blocks") {
+    const cur = (w.props ?? {}) as Record<string, unknown>
+    const mine = { ...((n.props ?? {}) as Record<string, unknown>) }
+    for (const [f, b] of Object.entries(base)) if (typeof cur[f] === "string" && typeof mine[f] === "string") mine[f] = merge3(b, cur[f] as string, mine[f] as string)
+    n.props = mine
+    return
+  }
+  const field = key === "frames" ? "name" : key === "ink" ? "text" : "label"
+  const b = base[field]
+  if (b !== undefined && typeof w[field] === "string" && typeof n[field] === "string") n[field] = merge3(b, w[field] as string, n[field] as string)
 }
 
 /** The op that brings these ids to their state in b, as Go's restoreOp. */

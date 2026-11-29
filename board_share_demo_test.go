@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand"
 	"net"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -35,6 +37,14 @@ import (
 // share-demo.html shows both side by side. Once both windows watch,
 // Stephen's agent and Blake's agent, each talking only to its own Toru,
 // build on the board in turns: every change crosses the room to the other.
+//
+// Each window also sends its person's presence (whiteboard#65: cursor,
+// selection, typing) at /presence and hears the other's at
+// /presence-events. For checks (frontend/scripts/presence-live.ts),
+// TORU_BOARD_SHARE_DEMO_ROOM=local puts the two Torus in a room in this
+// process instead of the public brokers (messages late by up to 20 ms and
+// out of order, as from two brokers), and TORU_BOARD_SHARE_DEMO_AGENTS=0
+// leaves the agents out.
 func TestBoardShareDemo(t *testing.T) {
 	port := os.Getenv("TORU_BOARD_SHARE_DEMO_PORT")
 	if port == "" {
@@ -47,34 +57,52 @@ func TestBoardShareDemo(t *testing.T) {
 		share *boardshare.ShareService
 		reg   *agentctl.Registry
 		hub   *opHub
+		pres  *opHub
 		room  *demoRoom
 	}
+	inProcess := os.Getenv("TORU_BOARD_SHARE_DEMO_ROOM") == "local"
+	locals := &localRoom{peers: map[string]*boardshare.ShareService{}}
 	open := func(self, name string) *install {
 		names[self] = name
 		store := board.NewStoreIn(t.TempDir())
 		share := boardshare.New(store)
 		hub := &opHub{subs: map[chan []byte]string{}}
+		pres := &opHub{subs: map[chan []byte]string{}}
 		store.OnOp(func(id string, op board.Op) { hub.send(id, op); share.OnOp(id, op) })
 		r := &demoRoom{self: self, name: name, code: code, names: names}
-		room, err := stream.OpenRoom(code, self, func(env stream.Envelope) {
-			if env.Type == "board" {
-				share.Receive(env.From, env.Body)
+		emit := func(event string, data any) {
+			if p, ok := data.(boardshare.Presence); ok && event == boardshare.EventPresence {
+				if raw, err := json.Marshal(p); err == nil {
+					pres.push(p.Board, raw)
+				}
 			}
-		}, nil)
-		if err != nil {
-			t.Fatal(err)
 		}
-		r.room = room
-		share.Attach(r, nil)
+		if inProcess {
+			r.local = locals
+			locals.add(self, share)
+			share.Attach(r, emit)
+			t.Cleanup(share.Stop)
+		} else {
+			room, err := stream.OpenRoom(code, self, func(env stream.Envelope) {
+				if env.Type == "board" {
+					share.Receive(env.From, env.Body)
+				}
+			}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.room = room
+			share.Attach(r, emit)
+			t.Cleanup(func() { share.Stop(); room.Close() })
+		}
 		reg := agentctl.NewRegistry()
 		registerBoardAgentCommands(reg, boardAgentDeps{boards: store})
 		registerBoardShareAgentCommands(reg, share, nil)
-		t.Cleanup(func() { share.Stop(); room.Close() })
-		return &install{store: store, share: share, reg: reg, hub: hub, room: r}
+		return &install{store: store, share: share, reg: reg, hub: hub, pres: pres, room: r}
 	}
 	stephen := open("5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a", "Stephen")
 	blake := open("b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1", "Blake")
-	for stephen.room.room.Connected() == 0 || blake.room.room.Connected() == 0 {
+	for !inProcess && (stephen.room.room.Connected() == 0 || blake.room.room.Connected() == 0) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	time.Sleep(time.Second)
@@ -88,6 +116,15 @@ func TestBoardShareDemo(t *testing.T) {
 		Props: json.RawMessage(`{"text":"Goal: build this board together","color":"yellow"}`),
 	}}}); err != nil {
 		t.Fatal(err)
+	}
+	if os.Getenv("TORU_BOARD_SHARE_DEMO_AGENTS") == "0" {
+		// Something more to select and type in, for the presence demo.
+		if _, err := stephen.store.Apply(id, board.Op{Source: board.Person, Blocks: []board.Block{{
+			ID: "plan", Type: "card", X: 380, Y: 330, W: 260, H: 190,
+			Props: json.RawMessage(`{"title":"Plan","body":"Cursors, selections and typing, live","color":"blue"}`),
+		}}}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := stephen.share.Share(id); err != nil {
 		t.Fatal(err)
@@ -137,6 +174,22 @@ func TestBoardShareDemo(t *testing.T) {
 		handle("undo", func(x input) (any, error) { return svc.Undo(x.Board) })
 		handle("redo", func(x input) (any, error) { return svc.Redo(x.Board) })
 		mux.HandleFunc("GET "+prefix+"events", in.hub.serve)
+		mux.HandleFunc("GET "+prefix+"presence-events", in.pres.serve)
+		mux.HandleFunc("POST "+prefix+"presence", func(w http.ResponseWriter, r *http.Request) {
+			var x struct {
+				Board string `json:"board"`
+				Body  string `json:"body"`
+			}
+			if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&x); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if err := in.share.Presence(x.Board, x.Body); err != nil {
+				http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		})
 		mux.HandleFunc("POST "+prefix+"status", func(w http.ResponseWriter, r *http.Request) {
 			var x struct {
 				Board string `json:"board"`
@@ -168,7 +221,7 @@ func TestBoardShareDemo(t *testing.T) {
 		}()
 	}
 	go func() {
-		for ctx.Err() == nil {
+		for ctx.Err() == nil && os.Getenv("TORU_BOARD_SHARE_DEMO_AGENTS") != "0" {
 			if stephen.hub.watchers() == 0 || blake.hub.watchers() == 0 {
 				time.Sleep(300 * time.Millisecond)
 				continue
@@ -194,9 +247,9 @@ func TestBoardShareDemo(t *testing.T) {
 func buildShareDemo(ctx context.Context, regA, regB *agentctl.Registry, idA, idB string) error {
 	ctx = agentctl.WithCaller(ctx, "Claude Code")
 	type step struct {
-		reg      *agentctl.Registry
-		id, cmd  string
-		in       string
+		reg     *agentctl.Registry
+		id, cmd string
+		in      string
 	}
 	steps := []step{
 		{regA, idA, "board.add", `{"frames":[{"id":"ideas","name":"Ideas","x":360,"y":60,"w":560,"h":250,"color":"blue"}]}`},
@@ -224,15 +277,46 @@ func buildShareDemo(ctx context.Context, regA, regB *agentctl.Registry, idA, idB
 	return nil
 }
 
-// demoRoom is one demo Toru's side of the real room.
+// demoRoom is one demo Toru's side of the real room, or of a local one.
 type demoRoom struct {
 	self, name, code string
 	room             *stream.Room
+	local            *localRoom
 	names            map[string]string
 }
 
 func (r *demoRoom) RoomPeer() (string, string, string) { return r.self, r.name, r.code }
 func (r *demoRoom) HostName(peer string) string        { return r.names[peer] }
 func (r *demoRoom) SendBoard(to string, body json.RawMessage) error {
+	if r.local != nil {
+		r.local.send(r.self, to, body)
+		return nil
+	}
 	return r.room.Send(to, "board", body)
+}
+
+// localRoom is a room in this process: each message reaches the others up
+// to 20 ms late, so they arrive out of order, as from two brokers.
+type localRoom struct {
+	mu    sync.Mutex
+	peers map[string]*boardshare.ShareService
+}
+
+func (l *localRoom) add(self string, s *boardshare.ShareService) {
+	l.mu.Lock()
+	l.peers[self] = s
+	l.mu.Unlock()
+}
+
+func (l *localRoom) send(from, to string, body json.RawMessage) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for id, s := range l.peers {
+		if id == from || (to != "" && to != id) {
+			continue
+		}
+		raw := append(json.RawMessage(nil), body...)
+		s := s
+		time.AfterFunc(time.Duration(rand.Intn(20))*time.Millisecond, func() { s.Receive(from, raw) })
+	}
 }

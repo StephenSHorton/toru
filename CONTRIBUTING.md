@@ -80,6 +80,8 @@ cd frontend && bun run test:custom-blocks && cd ..   # custom blocks agents desi
 cd frontend && bun run test:live && cd ..   # the live board: window and Go ops in sync, undo, who made what; `--write` rewrites internal/board/testdata/window-ops.json, `TORU_UPDATE_LIVE=1 go test ./internal/board -run TestLiveOpsGolden` rewrites live-ops.json
 cd frontend && bun run test:gallery && cd ..   # the whiteboard's block gallery: every catalog type, press, drag, one undo, collapse
 cd frontend && bun run test:props-panel && cd ..   # the whiteboard's properties panel; `bun scripts/props-panel-check.tsx --write` rewrites internal/board/testdata/panel-ops.json, which Go's TestPanelOps replays
+cd frontend && bun run test:presence && cd ..   # who's at a shared board: the window's presence parts and text merge
+cd frontend && bun run test:presence-live && cd ..   # two Torus on one shared board in headless Chrome or Edge: cursors, selections, typing, leaving; `bun scripts/presence-live.ts --toru` does it on two real Toru copies (build/bin/toru.exe, the real room)
 go test ./internal/boardshare -run TestRealRoom -count=1 -args -e2e   # shared boards over the real room (needs the internet)
 go build -o build/bin/toru.exe .
 ```
