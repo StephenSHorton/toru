@@ -103,6 +103,22 @@ export default function Whiteboard({ live: given, presence: givenPresence }: { l
     const params = new URLSearchParams(window.location.search);
     return params.get("link") === "http" ? httpShare(httpBase(params)) : goShare;
   });
+  // Whether the board is shared now (this Toru shares it, or follows someone's): cursor chat opens only then (whiteboard#66).
+  const [shared, setShared] = useState(false);
+  useEffect(() => {
+    let stopped = false;
+    const look = () =>
+      void shareApi
+        .status(id)
+        .then((s) => !stopped && setShared(s.sharing || s.live))
+        .catch(() => {});
+    look();
+    const off = shareApi.onChange(look);
+    return () => {
+      stopped = true;
+      off();
+    };
+  }, [shareApi, id]);
   const [snap, setSnap] = useSnapToGrid();
   const grid = snap ? dotGrid : 1;
   // The person's own blocks (custom types), when the board is in Toru's store.
@@ -149,7 +165,8 @@ export default function Whiteboard({ live: given, presence: givenPresence }: { l
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
       // The board's name field keeps its own text undo.
       // So does a properties panel field with typing not yet sent.
-      if ((event.target as Element | null)?.closest?.('[data-slot="board-name"], [data-slot="props-panel"] [data-dirty]')) return;
+      // And the cursor chat's line (whiteboard#66).
+      if ((event.target as Element | null)?.closest?.('[data-slot="board-name"], [data-slot="props-panel"] [data-dirty], [data-slot="cursor-chat"]')) return;
       const key = event.key.toLowerCase();
       if (key === "z" && !event.shiftKey) {
         event.preventDefault();
@@ -300,12 +317,12 @@ export default function Whiteboard({ live: given, presence: givenPresence }: { l
     () => (
       <>
         {/* Others at a shared board: over the blocks, under the controls. */}
-        {presence && <PresenceLayer live={live} peers={presence.peers} sender={presence.sender} selection={pick.panel.selection} />}
+        {presence && <PresenceLayer live={live} peers={presence.peers} sender={presence.sender} selection={pick.panel.selection} shared={shared} />}
         {chrome}
         {pick.bridge}
       </>
     ),
-    [chrome, pick.bridge, presence, live, pick.panel.selection],
+    [chrome, pick.bridge, presence, live, pick.panel.selection, shared],
   );
 
   return (

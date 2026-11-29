@@ -8,6 +8,11 @@
 // - What they have selected: an outline in their colour, with their name.
 // - What they type into a sticky, a block's text or a text label: the
 //   letters as they type them, with a caret in their colour.
+// - Cursor chat (whiteboard#66), as in Figma: / or ? (while no text box
+//   has focus) opens a pill on this person's pointer, and what they type in
+//   it shows on their cursor for the others, letter by letter. One short
+//   line at most; Enter sends it up, faded, and starts a fresh one. It fades
+//   5 s after the last key, Esc closes it, and it's never saved.
 //
 // Drawn on screen, over the world, from the viewport each frame, so it
 // stays the same size at any zoom and never touches the board's blocks or
@@ -16,7 +21,7 @@ import * as React from "react"
 import { useBoard } from "./BoardView"
 import { blockTextFields, type BoardBlocks } from "./board"
 import type { LiveBoard } from "./live"
-import { cursorOpacity, ease, typedText, type Peer, type PresencePeers, type PresenceSender, type Point, type Typing } from "./presence"
+import { chatMax, CursorChat, cursorOpacity, ease, typedText, type Chat, type Peer, type PresencePeers, type PresenceSender, type Point, type Typing } from "./presence"
 import { mapCaret, textSplice } from "./text-merge"
 import "./presence.css"
 
@@ -27,15 +32,40 @@ type Props = {
   peers: PresencePeers
   sender: PresenceSender
   selection: Selection
+  /** The board is shared now: only then does cursor chat open. */
+  shared?: boolean
 }
 
 /** The editors a person types a text label in, with the text tool. */
 const labelEditor = '[data-slot="shape-text-editor"]'
 
-function PresenceLayer({ live, peers, sender, selection }: Props) {
+function PresenceLayer({ live, peers, sender, selection, shared = false }: Props) {
   const api = useBoard()
   const layer = React.useRef<HTMLDivElement>(null)
   const list = React.useSyncExternalStore(peers.subscribe, peers.getPeers, peers.getPeers)
+
+  // ── this person's cursor chat ───────────────────────────────────────
+  const [chat] = React.useState(() => new CursorChat())
+  const mine = React.useSyncExternalStore(chat.subscribe, chat.get, chat.get)
+  const pill = React.useRef<HTMLDivElement>(null)
+  const pillInput = React.useRef<HTMLInputElement>(null)
+  // Where this person's pointer is, in the board's own pixels, for the pill.
+  const pointer = React.useRef<Point | null>(null)
+  const sharedNow = React.useRef(shared)
+  sharedNow.current = shared
+  React.useEffect(() => {
+    if (!shared) chat.close()
+  }, [chat, shared])
+  React.useEffect(() => chat.subscribe(() => sender.set({ chat: chat.get() })), [chat, sender])
+  React.useEffect(() => () => chat.close(), [chat])
+  // The pill takes the keys as it opens, and sits on the pointer.
+  const open = mine !== null
+  React.useLayoutEffect(() => {
+    if (!open) return
+    placePill(pill.current, pointer.current)
+    const el = pillInput.current
+    if (el && document.activeElement !== el) el.focus({ preventScroll: true })
+  }, [open])
 
   // ── this person's presence ──────────────────────────────────────────
   React.useEffect(() => {
@@ -48,8 +78,53 @@ function PresenceLayer({ live, peers, sender, selection }: Props) {
     }
     const move = (e: PointerEvent) => {
       last = { x: e.clientX, y: e.clientY }
+      const box = root.getBoundingClientRect()
+      pointer.current = { x: e.clientX - box.left, y: e.clientY - box.top }
+      placePill(pill.current, pointer.current)
       sender.set({ cursor: at(e.clientX, e.clientY) })
     }
+    // Cursor chat's keys: / or ? opens it while no text box has focus (in
+    // one, they type themselves); in the pill, Enter sends the line and Esc
+    // closes it, and no key reaches the board's own shortcuts.
+    const key = (e: KeyboardEvent) => {
+      const input = pillInput.current
+      if (chat.isOpen() && input && e.target === input) {
+        e.stopPropagation()
+        if (e.isComposing) return
+        if (e.key === "Escape") {
+          e.preventDefault()
+          chat.close()
+        } else if (e.key === "Enter") {
+          e.preventDefault()
+          chat.enter()
+          // At once, not at the next render: a key right after Enter starts the fresh line.
+          input.value = chat.get()?.text ?? ""
+        } else chat.touch()
+        return
+      }
+      if (chat.isOpen() && e.key === "Escape") {
+        e.preventDefault()
+        e.stopPropagation()
+        chat.close()
+        return
+      }
+      if ((e.key !== "/" && e.key !== "?") || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return
+      if (!sharedNow.current || inTextBox(e.target) || inTextBox(document.activeElement)) return
+      // Not the board's, and not typed into the pill as it opens.
+      e.preventDefault()
+      e.stopPropagation()
+      if (!pointer.current) {
+        const box = root.getBoundingClientRect()
+        pointer.current = { x: box.width / 2, y: box.height / 2 }
+      }
+      chat.open()
+    }
+    // A press anywhere but the pill closes it.
+    const press = (e: PointerEvent) => {
+      if (chat.isOpen() && !pill.current?.contains(e.target as Node)) chat.close()
+    }
+    window.addEventListener("keydown", key, true)
+    root.addEventListener("pointerdown", press, true)
     // The pointer left the window (or the board): their cursor hides for the others.
     const out = (e: MouseEvent) => {
       if (!e.relatedTarget) {
@@ -93,6 +168,8 @@ function PresenceLayer({ live, peers, sender, selection }: Props) {
       }, 0)
     })
     return () => {
+      window.removeEventListener("keydown", key, true)
+      root.removeEventListener("pointerdown", press, true)
       root.removeEventListener("pointermove", move)
       root.removeEventListener("pointerleave", leave)
       root.removeEventListener("wheel", wheel)
@@ -105,7 +182,7 @@ function PresenceLayer({ live, peers, sender, selection }: Props) {
       offSel()
       offRebase()
     }
-  }, [api, live, sender, selection])
+  }, [api, chat, live, sender, selection])
 
   // ── others' typing, shown in their blocks ───────────────────────────
   React.useEffect(() => {
@@ -153,12 +230,53 @@ function PresenceLayer({ live, peers, sender, selection }: Props) {
   }, [list, api, live])
 
   return (
-    <div ref={layer} data-slot="board-presence" aria-hidden="true">
-      {list.map((p) => (
-        <PeerMarks key={p.peer} peer={p} />
-      ))}
-    </div>
+    <>
+      <div ref={layer} data-slot="board-presence" aria-hidden="true">
+        {list.map((p) => (
+          <PeerMarks key={p.peer} peer={p} />
+        ))}
+      </div>
+      {mine && (
+        <div ref={pill} data-slot="cursor-chat" data-fading={mine.fading ? "" : undefined}>
+          <ChatBubble chat={mine}>
+            <input
+              ref={pillInput}
+              data-slot="cursor-chat-input"
+              aria-label="Cursor chat: a message on your cursor for the others at the board"
+              value={mine.text}
+              maxLength={chatMax}
+              placeholder="Say something"
+              autoComplete="off"
+              spellCheck={false}
+              onChange={(e) => chat.input(e.target.value)}
+            />
+          </ChatBubble>
+        </div>
+      )}
+    </>
   )
+}
+
+/** A cursor chat's bubble: the line just sent, faded, above the line being typed. */
+function ChatBubble({ chat, children }: { chat: Chat; children: React.ReactNode }) {
+  return (
+    <>
+      {chat.sent && <span data-slot="chat-sent">{chat.sent}</span>}
+      <span data-slot="chat-line" data-empty={chat.text ? undefined : ""}>
+        {children}
+      </span>
+    </>
+  )
+}
+
+/** Puts this person's own pill on their pointer. */
+function placePill(el: HTMLDivElement | null, at: Point | null) {
+  if (el && at) el.style.transform = `translate(${at.x}px, ${at.y}px)`
+}
+
+/** Whether an element is a text box (or in one), where / and ? type themselves. */
+function inTextBox(el: EventTarget | null) {
+  return el instanceof Element && !el.closest('[data-slot="cursor-chat"]') && !!el.closest(`${blockTextFields}, select`)
 }
 
 /** One person's marks: their selection outlines, their caret, their cursor. Placed by `place`. */
@@ -188,8 +306,13 @@ function PeerMarks({ peer }: { peer: Peer }) {
           <svg width="18" height="20" viewBox="0 0 18 20">
             <path d="M1 1 L1 16 L5.2 12.2 L8 18.5 L10.8 17.3 L8.1 11 L14 11 Z" fill="var(--peer)" stroke="white" strokeWidth="1.4" strokeLinejoin="round" />
           </svg>
-          <span data-slot="presence-name">{peer.name}</span>
-          {body.message && <span data-slot="presence-message">{body.message}</span>}
+          {body.chat ? (
+            <span data-slot="presence-chat" data-fading={body.chat.fading ? "" : undefined} data-text={body.chat.text} data-sent={body.chat.sent ?? ""} title={peer.name}>
+              <ChatBubble chat={body.chat}>{body.chat.text || "\u200b"}</ChatBubble>
+            </span>
+          ) : (
+            <span data-slot="presence-name">{peer.name}</span>
+          )}
         </div>
       )}
     </div>

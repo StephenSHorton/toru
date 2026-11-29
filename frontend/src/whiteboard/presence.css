@@ -37,17 +37,75 @@
     left: 14px;
     top: 16px;
   }
-  /* whiteboard#66's cursor chat: a short message under the name. */
-  [data-slot="presence-message"] {
+  /* whiteboard#66's cursor chat: a short message on the cursor, in place
+     of the name, with the line just sent faded above it. One line, never
+     wrapped. Others' (presence-chat) in their colour; this person's own
+     (cursor-chat), on their pointer, takes the keys. */
+  [data-slot="presence-chat"] {
     position: absolute;
     left: 14px;
-    top: 34px;
-    max-width: 16rem;
-    padding: 4px 8px;
+    top: 16px;
+  }
+  [data-slot="cursor-chat"] {
+    position: absolute;
+    left: 0;
+    top: 0;
+    /* On the pointer, at its tip's bottom right, as others see it. */
+    margin: 16px 0 0 14px;
+    --peer: var(--foreground);
+    color: var(--background);
+    pointer-events: auto;
+  }
+  [data-slot="presence-chat"],
+  [data-slot="cursor-chat"] {
+    transition: opacity 400ms ease;
+  }
+  [data-slot="presence-chat"][data-fading],
+  [data-slot="cursor-chat"][data-fading] {
+    opacity: 0;
+  }
+  [data-slot="chat-line"],
+  [data-slot="chat-sent"] {
+    display: block;
+    width: max-content;
+    padding: 4px 10px;
+    border-radius: 14px;
     background: var(--peer);
     color: white;
+    font-size: 13px;
+    line-height: 18px;
+    white-space: pre;
+    box-shadow: 0 1px 3px rgb(0 0 0 / 0.3);
+  }
+  [data-slot="cursor-chat"] [data-slot="chat-line"],
+  [data-slot="cursor-chat"] [data-slot="chat-sent"] {
+    color: var(--background);
+  }
+  [data-slot="chat-line"][data-empty] {
+    min-width: 28px;
+  }
+  /* The line just sent: above the pill, faded, for a moment. */
+  [data-slot="chat-sent"] {
+    position: absolute;
+    left: 0;
+    bottom: calc(100% + 3px);
+    opacity: 0.55;
     font-size: 12px;
     line-height: 16px;
+  }
+  [data-slot="cursor-chat-input"] {
+    field-sizing: content;
+    min-width: 7.5em;
+    padding: 0;
+    border: 0;
+    outline: none;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+  }
+  [data-slot="cursor-chat-input"]::placeholder {
+    color: inherit;
+    opacity: 0.6;
   }
   [data-slot="presence-outline"] {
     position: absolute;

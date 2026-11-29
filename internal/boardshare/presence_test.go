@@ -347,3 +347,37 @@ func TestPresenceAfterRestart(t *testing.T) {
 	_ = b2.Presence(local2, `{"cursor":{"x":2,"y":2}}`)
 	eventually(t, "Blake's cursor after his restart", func() bool { p, ok := atA.last(); return ok && string(p.Body) == `{"cursor":{"x":2,"y":2}}` })
 }
+
+// A presence the window sent just before it closed can land after the "gone"
+// (whiteboard#66): for a moment after BoardClosed it's dropped, so the person
+// stays gone; after that the board's window, opened again, is heard again.
+func TestPresenceAfterWindowClosed(t *testing.T) {
+	fast(t)
+	h := newHub()
+	_, _, a, b, id, local := shareAndJoin(t, h)
+	atA := listen(h, a, stephenID)
+	_ = listen(h, b, blakeID)
+	eventually(t, "Stephen to know Blake joined", func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.presIn.joined[blakeID][key{stephenID, id}]
+	})
+	_ = b.Presence(local, `{"cursor":{"x":5,"y":6}}`)
+	eventually(t, "Stephen to see Blake", func() bool { p, ok := atA.last(); return ok && !p.Gone })
+
+	b.BoardClosed(local)
+	eventually(t, "Stephen to hear Blake is gone", func() bool { p, ok := atA.last(); return ok && p.Gone })
+	before := b.presenceSent()
+	_ = b.Presence(local, `{"cursor":{"x":7,"y":8}}`) // late, from the closed window
+	time.Sleep(200 * time.Millisecond)
+	if b.presenceSent() != before {
+		t.Fatalf("a presence that came just after the window closed was sent")
+	}
+	if p, _ := atA.last(); !p.Gone {
+		t.Fatalf("Blake came back from a late presence: %+v", p)
+	}
+
+	time.Sleep(closedGrace)
+	_ = b.Presence(local, `{"cursor":{"x":9,"y":9}}`)
+	eventually(t, "Stephen to see Blake again after the window opens again", func() bool { p, ok := atA.last(); return ok && !p.Gone })
+}
