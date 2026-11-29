@@ -15,7 +15,7 @@
 // `--toru` runs the checks on two real Toru copies instead: build/bin/toru.exe
 // (or `--exe <path>`) started twice as test copies (TORU_PROFILE, their own
 // APPDATA and LOCALAPPDATA, TORU_TEST_QUIET=1: no home window, no global
-// hotkeys, board windows hidden; TORU_BROWSER_ARGS="--mute-audio
+// hotkeys, no tray icon, board windows hidden; TORU_BROWSER_ARGS="--mute-audio
 // --remote-debugging-port=..."), driven through their agent pipes (`toru.exe
 // ctl`) and synthetic events in their hidden board windows. They meet in a
 // fresh room on the real brokers, so it needs the internet. A hidden window
