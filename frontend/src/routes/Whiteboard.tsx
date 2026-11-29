@@ -336,12 +336,12 @@ export default function Whiteboard({ live: given, presence: givenPresence }: { l
     () => (
       <>
         {/* Others at a shared board: over the blocks, under the controls. */}
-        {presence && <PresenceLayer live={live} peers={presence.peers} sender={presence.sender} selection={pick.panel.selection} agents={showAgents} />}
+        {presence && <PresenceLayer live={live} peers={presence.peers} sender={presence.sender} selection={pick.panel.selection} line={pick.panel.link} agents={showAgents} />}
         {chrome}
         {pick.bridge}
       </>
     ),
-    [chrome, pick.bridge, presence, live, pick.panel.selection, showAgents],
+    [chrome, pick.bridge, presence, live, pick.panel.selection, pick.panel.link, showAgents],
   );
 
   return (

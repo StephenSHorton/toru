@@ -48,6 +48,26 @@ func TestAgentPresence(t *testing.T) {
 	}
 }
 
+// A guest's agent: Blake's agent at Stephen's board shows in Stephen's
+// window as Blake's.
+func TestGuestAgentPresence(t *testing.T) {
+	fast(t)
+	h := newHub()
+	_, _, a, b, id, local := shareAndJoin(t, h)
+	atA := listen(h, a, stephenID)
+	listen(h, b, blakeID)
+	eventually(t, "Stephen to know Blake joined", func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.presIn.joined[blakeID][key{stephenID, id}]
+	})
+	AgentAt(b, local, AgentRef{ID: "g1", Name: "claude-code"}, AgentAct{Cursor: &AgentPoint{X: 7, Y: 8}, Selection: []string{"n1"}})
+	eventually(t, "Stephen to see Blake's agent", func() bool {
+		p, ok := atA.last()
+		return ok && p.Board == id && p.Peer == blakeID+"/agent/g1" && p.Agent != nil && p.Agent.Name == "Claude" && p.Agent.Owner == "Blake" && !p.Agent.Mine
+	})
+}
+
 // An agent can't take a person's name, and a window's body can't make a
 // person an agent.
 func TestAgentNames(t *testing.T) {

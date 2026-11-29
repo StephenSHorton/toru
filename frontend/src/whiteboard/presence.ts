@@ -41,6 +41,8 @@ type PresenceBody = {
   cursor?: Point | null
   /** What they have selected, by id. */
   selection?: string[]
+  /** The line they have picked, by id (whiteboard#78): a line is picked on its own, never with blocks. */
+  line?: string | null
   typing?: Typing | null
   /** A short message on their cursor (whiteboard#66). */
   message?: string
@@ -388,6 +390,8 @@ const agentTypeCps = 40
 const agentTypeCapMs = 1500
 /** A block it puts fades in, and one it moves slides over, in this long once the cursor is there. */
 const agentSettleMs = 180
+/** A change to more blocks than this shows at once (AgentStage.act). */
+const agentStageMax = 24
 
 /** How faded an agent's cursor is: 1 while it works, to 0 a second after it has done nothing for agentIdleMs. */
 function agentOpacity(movedAt: number, now: number) {
@@ -451,6 +455,10 @@ class AgentStage {
 
   /** An agent's change landed: `ids` it put, the canvas's blocks before and after. */
   act(ids: string[], before: Record<string, { x: number; y: number; props?: unknown; ink?: { text?: string } }>, after: typeof before) {
+    // A big change (a template, a layout of the whole board) shows as it
+    // lands: its cursor still goes there, but holding and typing out dozens
+    // of blocks at once would only keep the board waiting.
+    if (ids.length > agentStageMax) return
     const t = this.now()
     const start = t + agentGlideMs
     for (const id of ids) {
@@ -532,6 +540,7 @@ export {
   agentIdleMs,
   agentLabel,
   agentOpacity,
+  agentStageMax,
   agentTypeCapMs,
   agentTypeCps,
   AgentStage,

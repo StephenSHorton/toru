@@ -450,8 +450,16 @@ nowhere.
   waits until the cursor is there, then fades in; a block it moves waits
   where it was, then slides over. New words type in at 40 letters a second,
   never longer than 1.5 s for one change (a colour, a size or an id is
-  never typed). The whole agent fades once it has done nothing for 3.5 s,
-  and is gone after 9 s.
+  never typed). A link outlines the two things it joins, with the cursor
+  between them; a drawing sends the cursor to where it starts. A change to
+  more than 24 blocks at once (a template, a whole-board layout) shows as it
+  lands, cursor only. An agent's edit made in the window itself (the live
+  controls, `board.act`) is on screen already and isn't shown again. The
+  whole agent fades once it has done nothing for 3.5 s, and is gone after
+  9 s.
+- **Not held yet:** a delete removes the block before the cursor gets
+  there, and a recolour, resize or rotate lands at once (the cursor and
+  outline still go there).
 - **The board is never held up.** The op lands and is saved first, and the
   tool call returns then: Go only queues the agent's presence
   (`boardshare.AgentAt`, never a wait). The board window applies the op at
@@ -473,8 +481,8 @@ nowhere.
   - After an agent command saves its op, Go makes an act:
     `{"cursor":{"x","y"},"selection":[ids]}`, in board units: the middle of
     the first block or frame it put, the start of its first stroke, between
-    a link's ends, or where the first thing it deleted was
-    (`agentActOf` in `agent_commands_boards.go`).
+    a link's ends (both ends go in the selection), or where the first thing
+    it deleted was (`agentActOf` in `agent_commands_boards.go`).
   - This Toru's windows get it at once as `board:presence` with `peer`
     `<my room id>/agent/<session>` (`agent/<session>` when not in a room,
     so it has the same colour here as in the others' windows), `name`, and
@@ -494,9 +502,14 @@ nowhere.
     no message.
 - **Checks:** `go test ./internal/boardshare -run Agent`, `go test . -run
   TestBoardCommandsShowTheAgent`, `bun run test:presence` (the stage, the
-  glide, labels, fading), and `bun scripts/agent-presence-live.ts --toru`:
-  two real Toru copies on a shared board, Stephen's MCP (`toru.exe mcp`,
-  two sessions) changes it, and Blake's hidden window is checked.
+  glide, labels, fading), `bun run test:agent-presence-live` (two Torus in
+  headless Chrome or Edge, frames painted: glide, typing pace, the
+  tickbox), and `bun scripts/agent-presence-live.ts --toru`: two real Toru
+  copies on a shared board, Stephen's MCP (`toru.exe mcp`, three sessions)
+  changes it, and Blake's hidden window is checked.
+- **Demo:** the presence demo above now has Stephen's Claude at work too;
+  `/presence-demo.html?scene=agent-rest` puts one sticky and rests, to see
+  the fade.
 
 ## 3. Export formats
 

@@ -345,12 +345,12 @@ func main() {
 		history: histSvc, replay: replaySvc, export: exportSvc, windows: windowsSvc,
 		app: func() *application.App { return app },
 	})
-	registerStreamAgentCommands(agentReg, streamSvc, lanSvc) // agent_commands_stream.go
+	registerStreamAgentCommands(agentReg, streamSvc, lanSvc)  // agent_commands_stream.go
 	registerTranscriptAgentCommands(agentReg, transcriptDeps{ // agent_commands_transcripts.go
 		store: transcriptStore,
 		call:  func() stream.CallState { return streamSvc.GetState().Call },
 	})
-	registerMoreAgentCommands(agentReg, moreAgentDeps{       // agent_commands_more.go
+	registerMoreAgentCommands(agentReg, moreAgentDeps{ // agent_commands_more.go
 		clicker: clickerSvc, transfer: transferSvc, upload: uploadSvc, hotkeys: hotkeySvc,
 		settings: settingsSvc, replay: replaySvc, update: updateSvc,
 	})
@@ -545,29 +545,36 @@ func main() {
 	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		// Build the menu-bar/tray home. Safe here: app.running==true and the
 		// Screen cache is populated (newPlatformApp ran inside app.Run()).
-		systray := app.SystemTray.New()
-		systray.SetIcon(trayIconPNG) // PNG bytes; Win32 decodes via CreateSmallHIconFromImage + auto-scales
-		systray.SetTooltip("Toru — screen capture (⊞ Shift S)")
-		tray = &trayController{
-			tray:            systray,
-			app:             app,
-			history:         hist,
-			windows:         windowsSvc,
-			openOverlay:     windowsSvc.OpenOverlay,
-			replay:          replaySvc,
-			keys:            keys,
-			openSendFiles:   windowsSvc.OpenSendFiles,
-			clicker:         clickerSvc,
-			openClicker:     windowsSvc.OpenClicker,
-			openVideoEditor: windowsSvc.OpenVideoEditor,
-			newWhiteboard: func() {
-				if _, err := whiteboardsSvc.Create(""); err != nil {
-					toast.Post(toast.Note{ID: "whiteboard", Kind: toast.Error, Title: "Couldn't make a whiteboard", Body: err.Error()})
-				}
-			},
-			update: updateSvc,
+		// A quiet test copy adds no icon to the person's tray (whiteboard#79):
+		// tray stays nil, and every tray.rebuildMenu caller copes with that.
+		if !testQuiet {
+			systray := app.SystemTray.New()
+			systray.SetIcon(trayIconPNG) // PNG bytes; Win32 decodes via CreateSmallHIconFromImage + auto-scales
+			systray.SetTooltip("Toru — screen capture (⊞ Shift S)")
+			tray = &trayController{
+				tray:            systray,
+				app:             app,
+				history:         hist,
+				windows:         windowsSvc,
+				openOverlay:     windowsSvc.OpenOverlay,
+				replay:          replaySvc,
+				keys:            keys,
+				openSendFiles:   windowsSvc.OpenSendFiles,
+				clicker:         clickerSvc,
+				openClicker:     windowsSvc.OpenClicker,
+				openVideoEditor: windowsSvc.OpenVideoEditor,
+				newWhiteboard: func() {
+					if _, err := whiteboardsSvc.Create(""); err != nil {
+						toast.Post(toast.Note{ID: "whiteboard", Kind: toast.Error, Title: "Couldn't make a whiteboard", Body: err.Error()})
+					}
+				},
+				update: updateSvc,
+			}
+			tray.rebuildMenu()                                         // initial menu (includes any persisted recents)
+			systray.OnClick(func() { windowsSvc.OpenSettings() })      // left-click = open home (menu-bar feel)
+			systray.OnDoubleClick(func() { windowsSvc.OpenOverlay() }) // double-click = quick capture
+			// Right-click opens the menu automatically (Wails smart default).
 		}
-		tray.rebuildMenu() // initial menu (includes any persisted recents)
 
 		// Housekeeping, now and then every few hours for a tray app that stays
 		// up for weeks: clear day-old capture leftovers out of %TEMP%\toru, and
@@ -581,9 +588,6 @@ func main() {
 				time.Sleep(6 * time.Hour)
 			}
 		}()
-		systray.OnClick(func() { windowsSvc.OpenSettings() })      // left-click = open home (menu-bar feel)
-		systray.OnDoubleClick(func() { windowsSvc.OpenOverlay() }) // double-click = quick capture
-		// Right-click opens the menu automatically (Wails smart default).
 
 		// Show the Settings/home window ONCE so the user sees Toru is running —
 		// UNLESS this was a launch-at-login boot (--startup), where we stay silent

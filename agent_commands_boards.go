@@ -119,6 +119,8 @@ func agentActOf(before board.Board, op board.Op) boardshare.AgentAct {
 		if ok1 && ok2 {
 			at((fx+tx)/2, (fy+ty)/2)
 		}
+		// The two things it joins show its outline.
+		act.Selection = append(act.Selection, l.From, l.To)
 	}
 	for _, id := range op.Delete {
 		if x, y, ok := middle(id, before); ok {

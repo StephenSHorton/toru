@@ -124,7 +124,11 @@ func TestBoardShareDemo(t *testing.T) {
 		if _, err := stephen.store.Apply(id, board.Op{Source: board.Person, Blocks: []board.Block{{
 			ID: "plan", Type: "card", X: 380, Y: 330, W: 260, H: 190,
 			Props: json.RawMessage(`{"title":"Plan","body":"Cursors, selections and typing, live","color":"blue"}`),
-		}}}); err != nil {
+		}, {
+			// A turned block and a line to it, for others' turned outlines and picked lines (whiteboard#78).
+			ID: "turned", Type: "sticky", X: 100, Y: 430, W: 180, H: 130, Rotation: 20,
+			Props: json.RawMessage(`{"text":"Turned","color":"green"}`),
+		}}, Links: []board.Link{{ID: "lnk-goal-turned", From: "goal", To: "turned", FromPort: "bottom", ToPort: "top"}}}); err != nil {
 			t.Fatal(err)
 		}
 	}

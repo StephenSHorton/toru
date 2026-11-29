@@ -286,7 +286,9 @@ class LiveBoard {
     let doc = this.doc
     // An agent's changes, for the window to show it at work (presence.ts's AgentStage).
     const agentOps: BoardOp[] = []
-    const before = this.agentListeners.size && this.buffered.has(doc.rev + 1) ? this.base().blocks : null
+    // What the window shows now: an agent's edit made in this window (the
+    // live controls) is on screen already, and isn't shown again.
+    const before = this.agentListeners.size && this.buffered.has(doc.rev + 1) ? this.state.view.blocks : null
     for (let next = this.buffered.get(doc.rev + 1); next; next = this.buffered.get(doc.rev + 1)) {
       this.buffered.delete(next.rev!)
       doc = applyOp(doc, next)

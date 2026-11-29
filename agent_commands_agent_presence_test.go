@@ -65,8 +65,8 @@ func TestBoardCommandsShowTheAgent(t *testing.T) {
 		t.Fatalf("move: %+v", got.act)
 	}
 	run("board.connect", `{"id":"`+id+`","links":[{"from":"a","to":"b"}]}`)
-	if got := last(); got.act.Cursor == nil || *got.act.Cursor != (boardshare.AgentPoint{X: 450, Y: 250}) {
-		t.Fatalf("connect: %+v", got.act.Cursor)
+	if got := last(); got.act.Cursor == nil || *got.act.Cursor != (boardshare.AgentPoint{X: 450, Y: 250}) || len(got.act.Selection) != 2 || got.act.Selection[0] != "a" || got.act.Selection[1] != "b" {
+		t.Fatalf("connect: %+v %v", got.act.Cursor, got.act.Selection)
 	}
 	run("board.draw", `{"id":"`+id+`","strokes":[{"points":[[10,20],[30,40]]}]}`)
 	if got := last(); got.act.Cursor == nil || *got.act.Cursor != (boardshare.AgentPoint{X: 10, Y: 20}) || len(got.act.Selection) != 1 {

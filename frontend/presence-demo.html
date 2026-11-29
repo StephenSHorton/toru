@@ -87,6 +87,13 @@
             await sleep(50);
             el.blur();
           },
+          // A press on a line's middle picks it (whiteboard#78).
+          pickLine() {
+            const el = doc().querySelector('[data-slot="board-line-hit"]');
+            const at = el.getPointAtLength(el.getTotalLength() / 2).matrixTransform(el.getScreenCTM());
+            const o = { clientX: at.x, clientY: at.y, button: 0, buttons: 1 };
+            ev(el, "pointerdown", o); ev(el, "pointerup", { ...o, buttons: 0 }); ev(el, "click", { ...o, buttons: 0 });
+          },
           blur: () => doc().activeElement?.blur?.(),
           // Fits the board in the window (the 1 key), so both blocks show beside the panels.
           fit() {
@@ -103,19 +110,35 @@
       s.fit();
       b.fit();
       await sleep(300);
+      // ?scene=picked: one still scene, for a picture (whiteboard#78). Stephen
+      // picks the line, Blake selects the turned block; each sees the other's.
+      if (new URLSearchParams(location.search).get("scene") === "picked") {
+        const t = b.center("turned");
+        await Promise.all([s.glide({ x: s.center("goal").x + 200, y: s.center("goal").y + 60 }, 300), b.glide({ x: t.x + 30, y: t.y + 40 }, 300)]);
+        s.pickLine();
+        b.select("turned");
+        await new Promise(() => {});
+      }
       // Stephen's Claude at work on the board too (whiteboard#69), through
       // Stephen's Toru's agent commands, as an MCP session would: both
       // windows show its cursor, outline and typing ("Claude · Stephen's").
       const agent = (name, input, session = "demo-claude") =>
         fetch("/__board/live/agent", { method: "POST", body: JSON.stringify({ client: "claude-code", session, name, input: { id: "brd-demo", ...input } }) }).catch(() => {});
+      // ?scene=agent-rest: Claude puts one sticky, then rests: its cursor fades (whiteboard#69).
+      if (new URLSearchParams(location.search).get("scene") === "agent-rest") {
+        await agent("board.delete", { items: ["claude1", "claude2"], confirm: true });
+        await sleep(400);
+        await agent("board.add", { blocks: [{ id: "claude2", type: "sticky", x: 30, y: 640, w: 200, h: 140, props: { text: "Claude: done for now", color: "green" } }] });
+        await new Promise(() => {});
+      }
       (async () => {
         await agent("board.delete", { items: ["claude1", "claude2"], confirm: true });
         for (;;) {
-          await agent("board.add", { blocks: [{ id: "claude1", type: "sticky", x: 40, y: 560, w: 210, h: 150, props: { text: "Claude: I'll sort these into themes", color: "pink" } }] });
+          await agent("board.add", { blocks: [{ id: "claude1", type: "sticky", x: 300, y: 590, w: 200, h: 140, props: { text: "Claude: I'll sort these into themes", color: "pink" } }] });
           await sleep(2200);
-          await agent("board.add", { blocks: [{ id: "claude2", type: "sticky", x: 290, y: 600, w: 210, h: 150, props: { text: "Theme: working together, live", color: "green" } }] });
+          await agent("board.add", { blocks: [{ id: "claude2", type: "sticky", x: 30, y: 640, w: 200, h: 140, props: { text: "Theme: working together, live", color: "green" } }] });
           await sleep(2200);
-          await agent("board.move", { moves: [{ id: "claude1", x: 40, y: 300 }] });
+          await agent("board.move", { moves: [{ id: "claude1", x: 300, y: 720 }] });
           await sleep(1500);
           await agent("board.update", { blocks: [{ id: "claude2", props: { text: "Theme: working together, live, people and agents" } }] });
           await sleep(2400);

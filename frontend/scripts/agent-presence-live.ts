@@ -591,6 +591,15 @@ async function main() {
   const t3 = await until("ag3", () => textOf(b, "ag3"), (t) => t === "Who am I", 3000);
   ok("every agent change ends on the board as it was sent", t2 === "Second Claude" && t3 === "Who am I", [t2, t3]);
 
+  // A link: the cursor goes between its ends, which show the outline; a drawing: to where it starts.
+  await agent("s2", "board.connect", { links: [{ from: "ag2", to: "ag3" }] });
+  const linked = await until("the link's outline", peers, (l) => l.some((p) => p.cursor?.x === 1150 && p.cursor.y === 265), 4000);
+  const s2 = linked.find((p) => p.cursor?.x === 1150 && p.cursor.y === 265);
+  ok("connecting, its cursor goes between the two ends and outlines both", !!s2 && s2.label === "Claude · Stephen's" && ["ag2", "ag3"].every((id) => s2.outlines.some((o) => o.of === id)), s2);
+  await agent("s2", "board.draw", { strokes: [{ points: [[1300, 100], [1360, 160], [1420, 100]] }] });
+  const drew = await until("the drawing", peers, (l) => l.some((p) => p.cursor?.x === 1300 && p.cursor.y === 100), 4000);
+  ok("drawing, its cursor goes to where the stroke starts", drew.some((p) => p.cursor?.x === 1300 && p.cursor.y === 100), drew.map((p) => p.cursor));
+
   // 5. Resting: the agents fade.
   const faded = await until("the agents to fade", peers, (l) => l.length > 0 && l.every((p) => p.opacity < 0.05), 9000);
   ok("an agent that has done nothing for a few seconds fades out", faded.length > 0 && faded.every((p) => p.opacity < 0.05), faded.map((p) => p.opacity));

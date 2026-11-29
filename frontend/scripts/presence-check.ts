@@ -9,6 +9,7 @@ import {
   agentLabel,
   agentOpacity,
   AgentStage,
+  agentStageMax,
   agentTypeCapMs,
   agentTypeCps,
   colorOf,
@@ -276,6 +277,33 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   await sleep(20);
   ok("a person's change isn't an agent's", heard.length === 1);
   live.stop();
+}
+
+// An agent's edit made in this window (the live controls) is on screen already: nothing is held or typed again.
+{
+  const doc = { ...emptyBoard("brd", "Check"), blocks: [{ id: "s1", type: "sticky", x: 0, y: 0, w: 200, h: 160, props: { text: "Base", color: "yellow" } }] } as BoardDoc;
+  const link = memoryLink(doc);
+  const live = new LiveBoard("brd", link);
+  await live.start();
+  const stage = new AgentStage();
+  live.onAgentChange((c) => stage.act(c.ids, c.before, c.after));
+  const s1 = live.getState().view.blocks.s1;
+  live.edit({ blocks: { ...live.getState().view.blocks, s1: { ...s1, x: 300, props: { ...s1.props, text: "Base, edited by the window's agent" } }, s9: { ...s1, id: "s9", x: 600, props: { text: "Put by the window's agent", color: "pink" } } as never } }, { source: "agent:claude-code" });
+  await live.flush();
+  await sleep(20);
+  const f = stage.frame();
+  ok("an agent's edit made in this window isn't held, slid or typed again", f.hidden.size === 0 && f.shift.size === 0 && f.drafts.size === 0, { hidden: [...f.hidden], shift: [...f.shift.keys()], drafts: [...f.drafts.keys()] });
+  live.stop();
+}
+
+// A big change (a template, a whole-board layout) shows as it lands.
+{
+  const stage = new AgentStage();
+  const after: Record<string, { x: number; y: number; props: { text: string } }> = {};
+  for (let i = 0; i < 200; i++) after[`b${i}`] = { x: i * 10, y: 0, props: { text: `Sticky number ${i}` } };
+  stage.act(Object.keys(after), {}, after);
+  const f = stage.frame();
+  ok(`a change to more than ${agentStageMax} blocks shows at once`, f.hidden.size === 0 && f.drafts.size === 0 && !f.busy);
 }
 
 console.log(`\npresence-check: ${pass} passed, ${fail} failed`);
