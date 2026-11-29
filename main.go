@@ -132,6 +132,10 @@ func main() {
 	// + prewarm overlays, but do NOT open the Settings/home window) so signing in
 	// doesn't flash a window. Every other launch opens Settings as before.
 	startedAtLogin := slices.Contains(os.Args[1:], startupArg)
+	// A quiet test copy (agentctl.TestQuiet) starts silent too, takes no
+	// global hotkeys and opens its board windows hidden.
+	testQuiet := agentctl.TestQuiet()
+	startedAtLogin = startedAtLogin || testQuiet
 
 	// Per-Monitor-V2 DPI awareness MUST be set before any window is created so
 	// screen coordinates and gdigrab capture come back in true physical pixels.
@@ -311,12 +315,17 @@ func main() {
 	// Inject the running app into services that emit events / open windows / quit.
 	overlaySvc.SetApp(app)
 	windowsSvc.app = app
+	windowsSvc.quiet = testQuiet
+	// A board window closing: the others at a shared board see its person go.
+	windowsSvc.boardClosed = func(id string) { _ = boardShareSvc.Presence(id, "") }
 	windowsSvc.overlay = overlaySvc
 	updateSvc.SetApp(app)
 	settingsSvc.app = app // for app.Autostart (launch-at-login)
 	// Re-point a stale "Start with Windows" entry at this exe so the switch
 	// reflects reality (see autostart_repair_windows.go).
-	repairLaunchAtLogin()
+	if !testQuiet { // a test copy never touches the installed Toru's login entry
+		repairLaunchAtLogin()
+	}
 	replaySvc.SetClipOpener(windowsSvc.OpenClipEditor)
 	windowsSvc.clipURL = replaySvc.ClipURL
 	replaySvc.SetSessionOpener(windowsSvc.OpenTimeline)
@@ -444,8 +453,14 @@ func main() {
 	// overlay (OpenOverlay also nil-guards w.overlay). Register the persisted
 	// "overlay" binding (default Win+Shift+S); the first Register installs the
 	// low-level keyboard hook on a dedicated OS thread.
+	registerKey := func(id string, b hotkey.Binding, cb func()) error {
+		if testQuiet {
+			return nil // a quiet test copy leaves the keyboard to the person at the PC
+		}
+		return keys.Register(id, b, cb)
+	}
 	overlayBinding := hotkey.LoadBinding("overlay", hotkey.DefaultOverlay)
-	_ = keys.Register("overlay", overlayBinding, windowsSvc.OpenOverlay)
+	_ = registerKey("overlay", overlayBinding, windowsSvc.OpenOverlay)
 	defer keys.Close()
 
 	// "Save instant replay" (default Alt+F10). The save waits for the segment in
@@ -453,27 +468,27 @@ func main() {
 	// keep other hotkeys responsive. The combo is only intercepted while instant
 	// replay is enabled — otherwise the keys pass through to the game.
 	replayBinding := hotkey.LoadBinding("replaySave", hotkey.DefaultReplaySave)
-	_ = keys.Register("replaySave", replayBinding, func() {
+	_ = registerKey("replaySave", replayBinding, func() {
 		go func() { _, _ = replaySvc.SaveReplay() }()
 	})
 	// Steam-style recording: start/stop a manual recording (Ctrl+F11) and
 	// drop a timeline marker (Ctrl+F12). Only intercepted in the modes that
 	// use them.
-	_ = keys.Register("recordToggle", hotkey.LoadBinding("recordToggle", hotkey.DefaultRecordToggle), func() {
+	_ = registerKey("recordToggle", hotkey.LoadBinding("recordToggle", hotkey.DefaultRecordToggle), func() {
 		go func() {
 			_, _ = replaySvc.ToggleRecording()
 			tray.rebuildMenu()
 		}()
 	})
-	_ = keys.Register("timelineMarker", hotkey.LoadBinding("timelineMarker", hotkey.DefaultTimelineMarker), func() {
+	_ = registerKey("timelineMarker", hotkey.LoadBinding("timelineMarker", hotkey.DefaultTimelineMarker), func() {
 		go func() { _ = replaySvc.AddMarker() }()
 	})
 	// Auto clicker hotkeys. The service decides what a press means (toggle or
 	// hold mode, armed or not) and gates the combos with SetActive itself.
-	_ = keys.Register("clickerToggle", hotkey.LoadBinding("clickerToggle", hotkey.DefaultClickerToggle), func() {
+	_ = registerKey("clickerToggle", hotkey.LoadBinding("clickerToggle", hotkey.DefaultClickerToggle), func() {
 		go clickerSvc.HotkeyToggle()
 	})
-	_ = keys.Register("clickerArm", hotkey.LoadBinding("clickerArm", hotkey.DefaultClickerArm), func() {
+	_ = registerKey("clickerArm", hotkey.LoadBinding("clickerArm", hotkey.DefaultClickerArm), func() {
 		go clickerSvc.HotkeyArm()
 	})
 	clickerSvc.SetOnChange(func() {
@@ -589,7 +604,9 @@ func main() {
 		// (InstallOnExit in OnShutdown below). It never quits or installs on its own.
 		// Fire-and-forget; errors are logged, not fatal. dev builds short-circuit
 		// (CheckForUpdate returns nil).
-		go updateSvc.AutoUpdate()
+		if !testQuiet {
+			go updateSvc.AutoUpdate()
+		}
 
 		// Start the instant-replay buffer if the user enabled it. Off the main
 		// thread: the hardware-encoder probe takes about a second. When game

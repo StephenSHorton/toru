@@ -362,6 +362,8 @@ function TextEditor({ edit, onChange, onDone }: { edit: TextEdit; onChange: (tex
     <textarea
       ref={ref}
       data-slot="shape-text-editor"
+      data-label={edit.id}
+      data-color={edit.color}
       aria-label="Text label"
       value={edit.text}
       rows={lines.length}

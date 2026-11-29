@@ -33,9 +33,13 @@ func servedFileURL(absPath string) string {
 // multi-window backbone that lets Developer 1 and Developer 2 own independent
 // windows. (JS binding name: WindowsService.*)
 type WindowsService struct {
-	app     *application.App
-	cap     capture.Capturer
-	overlay *overlay.OverlayService
+	app *application.App
+	// quiet: a test copy whose board windows open hidden (agentctl.TestQuiet).
+	quiet bool
+	// boardClosed hears a whiteboard window closing, by its board's id.
+	boardClosed func(id string)
+	cap         capture.Capturer
+	overlay     *overlay.OverlayService
 
 	// transfer is the file-transfer service; the hub window's file-drop handler hands
 	// dropped paths to it. Injected from main (nil-guarded).
@@ -399,8 +403,10 @@ func (w *WindowsService) OpenWhiteboard(id string) {
 	name := "toru-whiteboard-" + id
 	for _, win := range w.app.Window.GetAll() {
 		if win.Name() == name {
-			win.Show()
-			win.Focus()
+			if !w.quiet {
+				win.Show()
+				win.Focus()
+			}
 			return
 		}
 	}
@@ -418,8 +424,19 @@ func (w *WindowsService) OpenWhiteboard(id string) {
 		Width:            width,
 		Height:           height,
 		BackgroundColour: whiteboardBackground(theme),
+		// A quiet test copy's board windows never show (agentctl.TestQuiet).
+		Hidden: w.quiet,
 	})
-	win.Center()
+	// Closing it says so to the others at a shared board, from Go: the
+	// page's own goodbye may not get out as its window goes.
+	win.OnWindowEvent(events.Common.WindowClosing, func(*application.WindowEvent) {
+		if w.boardClosed != nil {
+			w.boardClosed(id)
+		}
+	})
+	if !w.quiet {
+		win.Center()
+	}
 }
 
 // CloseWhiteboard closes board id's window if it is open (the board was

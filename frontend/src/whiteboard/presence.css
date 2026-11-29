@@ -1,0 +1,90 @@
+/* Others at a shared board (PresenceLayer.tsx): their cursors, selection
+   outlines and carets, each in the person's colour (--peer). Never
+   takes a press. */
+@layer components {
+  [data-slot="board-presence"] {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+    /* No z-index: drawn over the world and under the board's controls (the
+       toolbar, the block gallery, the drawing bar), which come after it. */
+  }
+  [data-slot="presence-cursor"] {
+    position: absolute;
+    left: 0;
+    top: 0;
+    transition: opacity 400ms ease;
+    will-change: transform;
+  }
+  [data-slot="presence-cursor"] svg {
+    display: block;
+    filter: drop-shadow(0 1px 1px rgb(0 0 0 / 0.35));
+  }
+  [data-slot="presence-name"],
+  [data-slot="presence-tag"] {
+    display: inline-block;
+    padding: 1px 6px;
+    background: var(--peer);
+    color: white;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 16px;
+    white-space: nowrap;
+  }
+  [data-slot="presence-name"] {
+    position: absolute;
+    left: 14px;
+    top: 16px;
+  }
+  /* whiteboard#66's cursor chat: a short message under the name. */
+  [data-slot="presence-message"] {
+    position: absolute;
+    left: 14px;
+    top: 34px;
+    max-width: 16rem;
+    padding: 4px 8px;
+    background: var(--peer);
+    color: white;
+    font-size: 12px;
+    line-height: 16px;
+  }
+  [data-slot="presence-outline"] {
+    position: absolute;
+    left: 0;
+    top: 0;
+    box-sizing: border-box;
+    border: 2px solid var(--peer);
+  }
+  [data-slot="presence-outline"] > [data-slot="presence-tag"] {
+    position: absolute;
+    left: -2px;
+    bottom: 100%;
+  }
+  [data-slot="presence-caret"] {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 2px;
+    background: var(--peer);
+  }
+  [data-slot="presence-caret"] > [data-slot="presence-tag"] {
+    position: absolute;
+    left: 0;
+    bottom: 100%;
+    font-size: 10px;
+    line-height: 14px;
+    padding: 0 4px;
+  }
+  /* A text label someone is typing with the text tool, before it's on the board. */
+  [data-slot="presence-label"] {
+    position: absolute;
+    left: 0;
+    top: 0;
+    transform-origin: 0 0;
+    line-height: 1.25;
+    white-space: pre;
+    background: var(--background);
+    outline: 1px dashed var(--peer);
+  }
+}

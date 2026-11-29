@@ -127,6 +127,13 @@ type Op struct {
 	Ink    []Stroke       `json:"ink,omitempty"`
 	Links  []Link         `json:"links,omitempty"`
 	Pos    map[string]int `json:"pos,omitempty"`
+	// TextBase says, for a change someone typed, which text each typed
+	// field was typed on: item id → field → text. A block's field is one of
+	// its props; a frame's is "name", a stroke's "text", a link's "label".
+	// Applying it, the board merges the typed text with what changed since
+	// (textmerge.go), so two people typing in one text both keep their
+	// words. It never reaches the op as applied.
+	TextBase map[string]map[string]string `json:"textBase,omitempty"`
 	// Types puts custom block type definitions on the board (BlockDef):
 	// a new type is added, a newer version of one the board has (same
 	// Origin) replaces it. DropTypes takes types off; a type a block still
@@ -246,6 +253,7 @@ func (d *Doc) apply(op Op, kind string, restore bool) (fwd, inv Op, err error) {
 		return Op{}, Op{}, errors.New("the change is empty")
 	}
 	before := d.b
+	mergeTexts(before, &op)
 	a := applier{b: shallow(before), src: op.Source, restore: restore, kinds: kindsOf(before)}
 	if err := a.run(op); err != nil {
 		return Op{}, Op{}, err

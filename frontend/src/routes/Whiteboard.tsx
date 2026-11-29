@@ -25,6 +25,8 @@ import { boardThemes, parseTheme, setBoardTheme, useBoardTheme, useWindowTheme }
 import { parseWheelMode, setWheelMode, useWheelMode, wheelModes } from "@/whiteboard/wheel-mode";
 import { agentSource, httpBase, openLive, sourceOf, typing, withAgent } from "@/whiteboard/window";
 import { SharePopover, goShare, httpShare } from "@/whiteboard/share";
+import { PresenceLayer } from "@/whiteboard/PresenceLayer";
+import { httpPresence, PresencePeers, PresenceSender, wailsPresence, type PresenceLink } from "@/whiteboard/presence";
 import "@/whiteboard/toru-ui-sdk.css";
 import "@/whiteboard/restyle-guards";
 
@@ -83,8 +85,16 @@ function useSnapToGrid() {
 }
 
 /** The whiteboard window. `live` is for checks: a board on a link of their own (whiteboard/links.ts). */
-export default function Whiteboard({ live: given }: { live?: LiveBoard } = {}) {
+export default function Whiteboard({ live: given, presence: givenPresence }: { live?: LiveBoard; presence?: PresenceLink | null } = {}) {
   const [live] = useState(() => given ?? openLive());
+  // Others at the board when it's shared: their cursors, selections and typing (whiteboard#65).
+  const [presenceLink] = useState<PresenceLink | null>(() => {
+    if (givenPresence !== undefined) return givenPresence;
+    if (given) return null;
+    const params = new URLSearchParams(window.location.search);
+    if (!params.get("id")) return null;
+    return params.get("link") === "http" ? httpPresence(httpBase(params)) : wailsPresence;
+  });
   const { view, error, doc } = useSyncExternalStore(live.subscribe, live.getState);
   // Light (the default) or slate grey dark, saved in Go for every board.
   useWindowTheme();
@@ -101,6 +111,24 @@ export default function Whiteboard({ live: given }: { live?: LiveBoard } = {}) {
     return !!params.get("id") && params.get("link") !== "http";
   })());
   const [drawing, setDrawing] = useDrawingSettings();
+
+  const [presence, setPresence] = useState<{ sender: PresenceSender; peers: PresencePeers } | null>(null);
+  useEffect(() => {
+    if (!presenceLink) return;
+    const sender = new PresenceSender(live.id, presenceLink);
+    const peers = new PresencePeers(live.id, presenceLink);
+    setPresence({ sender, peers });
+    // For the checks (scripts/presence-live.ts), in development only.
+    if (import.meta.env.DEV) (window as { __toruPresence?: unknown }).__toruPresence = { sender, peers };
+    // The window closing says the person has gone.
+    const gone = () => sender.stop();
+    window.addEventListener("pagehide", gone);
+    return () => {
+      window.removeEventListener("pagehide", gone);
+      sender.stop();
+      peers.stop();
+    };
+  }, [live, presenceLink]);
 
   useEffect(() => {
     void live.start();
@@ -199,7 +227,7 @@ export default function Whiteboard({ live: given }: { live?: LiveBoard } = {}) {
       const source = sourceOf(details);
       live.edit(
         { blocks: { ...blocks, [blockId]: { ...block, props, label: blockLabel(block.type, props) } } },
-        { source, typing: source === "person" && typing() },
+        { source, typing: source === "person" && typing(), typingIn: source === "person" && typing() ? blockId : undefined },
       );
     },
     [live],
@@ -271,11 +299,13 @@ export default function Whiteboard({ live: given }: { live?: LiveBoard } = {}) {
   const overBoard = useMemo(
     () => (
       <>
+        {/* Others at a shared board: over the blocks, under the controls. */}
+        {presence && <PresenceLayer live={live} peers={presence.peers} sender={presence.sender} selection={pick.panel.selection} />}
         {chrome}
         {pick.bridge}
       </>
     ),
-    [chrome, pick.bridge],
+    [chrome, pick.bridge, presence, live, pick.panel.selection],
   );
 
   return (
