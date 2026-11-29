@@ -610,8 +610,11 @@ async function typingChecks(from: Page, to: Page, name: string, block: string, w
   const done = await until(`the text to land in ${to.name}`, () => to.evaluate<string>(`__p.text(${JSON.stringify(block)})`), (t) => t === before + words, 4000);
   ok(`${name}'s text lands in ${to.name}`, done === before + words, done);
   await from.evaluate(`__p.blur()`);
-  const gone = await until(`${name}'s caret to go`, () => to.evaluate<PeerView>(`__p.peer(${JSON.stringify(name)})`), (v) => !v?.caret, 3000);
-  ok(`${name}'s caret goes when they stop typing`, !gone?.caret, gone?.caret);
+  const tGone = Date.now();
+  // Waits longer than the check allows, so a late one says how late it was.
+  const gone = await until(`${name}'s caret to go`, () => to.evaluate<PeerView>(`__p.peer(${JSON.stringify(name)})`), (v) => !v?.caret, 10000);
+  const goneMs = Date.now() - tGone;
+  ok(`${name}'s caret goes when they stop typing`, !gone?.caret && goneMs < 3000, { caret: gone?.caret ?? null, ms: goneMs });
 }
 
 async function bothTypeChecks(a: Page, b: Page, block: string) {
@@ -832,8 +835,10 @@ async function trustedKeysCheck(from: Page, to: Page, name: string) {
   const sent = await until(`${name}'s real Enter in ${to.name}`, theirs, (v) => v?.sent === words && v.text === "", 3000);
   ok(`a real Enter sends ${name}'s line up and starts a fresh one`, sent?.sent === words && sent.text === "", sent);
   await key("Escape", "Escape", 27);
-  const closed = await until(`${name}'s pill to close at a real Esc`, theirs, (v) => !!v && !v.open, 2000);
-  ok(`a real Esc closes ${name}'s pill at once`, (await mine()) === null && !!closed && !closed.open, closed);
+  const tEsc = Date.now();
+  const closed = await until(`${name}'s pill to close at a real Esc`, theirs, (v) => !!v && !v.open, 10000);
+  const escMs = Date.now() - tEsc;
+  ok(`a real Esc closes ${name}'s pill at once`, (await mine()) === null && !!closed && !closed.open && escMs < 2000, { closed, ms: escMs });
 }
 
 /** No chat message is in the board, nor (on real copies) anywhere in either Toru's files. */
