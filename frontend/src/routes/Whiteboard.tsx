@@ -84,6 +84,39 @@ function useSnapToGrid() {
   return [snap, change] as const;
 }
 
+// Show agents' cursors (whiteboard#69): on, an agent changing the board
+// through Toru's agent commands shows at work, like a person (its cursor
+// glides there, it outlines what it changes, its text types in); off, its
+// changes show as they land. The person's choice, kept in this computer's
+// window storage for every board; on until they untick it.
+const agentsKey = "toru.whiteboard.showAgents";
+function useShowAgents() {
+  const [on, setOn] = useState(() => {
+    try {
+      return window.localStorage.getItem(agentsKey) !== "0";
+    } catch {
+      return true;
+    }
+  });
+  const change = useCallback((next: boolean) => {
+    setOn(next);
+    try {
+      window.localStorage.setItem(agentsKey, next ? "1" : "0");
+    } catch {
+      // no storage: the choice lasts while the window is open
+    }
+  }, []);
+  // Another board window changed it: follow.
+  useEffect(() => {
+    const heard = (e: StorageEvent) => {
+      if (e.key === agentsKey) setOn(e.newValue !== "0");
+    };
+    window.addEventListener("storage", heard);
+    return () => window.removeEventListener("storage", heard);
+  }, []);
+  return [on, change] as const;
+}
+
 /** The whiteboard window. `live` is for checks: a board on a link of their own (whiteboard/links.ts). */
 export default function Whiteboard({ live: given, presence: givenPresence }: { live?: LiveBoard; presence?: PresenceLink | null } = {}) {
   const [live] = useState(() => given ?? openLive());
@@ -104,6 +137,7 @@ export default function Whiteboard({ live: given, presence: givenPresence }: { l
     return params.get("link") === "http" ? httpShare(httpBase(params)) : goShare;
   });
   const [snap, setSnap] = useSnapToGrid();
+  const [showAgents, setShowAgents] = useShowAgents();
   const grid = snap ? dotGrid : 1;
   // The person's own blocks (custom types), when the board is in Toru's store.
   useBlockLibrary(id, !given && (() => {
@@ -266,6 +300,8 @@ export default function Whiteboard({ live: given, presence: givenPresence }: { l
           grid={grid}
           snap={snap}
           onSnap={setSnap}
+          showAgents={showAgents}
+          onShowAgents={setShowAgents}
           exportMenu={<ExportMenu live={live} />}
           share={<SharePopover boardId={id} api={shareApi} />}
         />
@@ -274,7 +310,7 @@ export default function Whiteboard({ live: given, presence: givenPresence }: { l
         <DrawingBar settings={drawing} onChange={setDrawing} onUndo={undo} onRedo={redo} />
       </>
     ),
-    [grid, snap, setSnap, live, id, shareApi, drawing, setDrawing, undo, redo],
+    [grid, snap, setSnap, showAgents, setShowAgents, live, id, shareApi, drawing, setDrawing, undo, redo],
   );
   const rename = useCallback((next: string) => live.rename(next), [live]);
   const ask = useMemo(() => <AskPerson api={askPerson} />, []);
@@ -300,12 +336,12 @@ export default function Whiteboard({ live: given, presence: givenPresence }: { l
     () => (
       <>
         {/* Others at a shared board: over the blocks, under the controls. */}
-        {presence && <PresenceLayer live={live} peers={presence.peers} sender={presence.sender} selection={pick.panel.selection} line={pick.panel.link} />}
+        {presence && <PresenceLayer live={live} peers={presence.peers} sender={presence.sender} selection={pick.panel.selection} line={pick.panel.link} agents={showAgents} />}
         {chrome}
         {pick.bridge}
       </>
     ),
-    [chrome, pick.bridge, presence, live, pick.panel.selection, pick.panel.link],
+    [chrome, pick.bridge, presence, live, pick.panel.selection, pick.panel.link, showAgents],
   );
 
   return (
@@ -401,12 +437,16 @@ function SampleToolbar({
   grid,
   snap,
   onSnap,
+  showAgents,
+  onShowAgents,
   exportMenu,
   share,
 }: {
   grid: number;
   snap: boolean;
   onSnap: (on: boolean) => void;
+  showAgents: boolean;
+  onShowAgents: (on: boolean) => void;
   exportMenu?: React.ReactNode;
   share?: React.ReactNode;
 }) {
@@ -428,6 +468,14 @@ function SampleToolbar({
           </CheckboxIndicator>
         </Checkbox>
         Snap to grid
+      </label>
+      <label data-slot="label" className="flex items-center gap-2 whitespace-nowrap" title="Show agents changing the board as they work: their cursor, what they change, their typing">
+        <Checkbox checked={showAgents} onCheckedChange={(checked) => onShowAgents(checked === true)} data-show-agents="">
+          <CheckboxIndicator>
+            <CheckIcon aria-hidden="true" />
+          </CheckboxIndicator>
+        </Checkbox>
+        Show agents' cursors
       </label>
       <WheelSwitch />
       <ThemeSwitch />

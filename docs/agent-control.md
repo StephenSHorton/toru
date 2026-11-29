@@ -99,6 +99,13 @@ client's own name from its `initialize` request (`clientInfo.name`, like
 `agent:<client>` (characters a tag can't hold become `-`; no name is
 `agent:unknown`), so the board shows which agent placed what.
 
+A call may also carry `"session"`: a random id `toru.exe mcp` makes once per
+process, so two sessions of one client (two Claude Code windows, both
+`claude-code`) are told apart. Go commands read it with
+`agentctl.Session(ctx)`. It is never saved: it only gives each agent session
+its own live cursor on a board (whiteboard#69, `docs/whiteboard.md`, "Agents
+at a board, live").
+
 Results that are images (preview frames, screenshots) come back as
 `{"image":{"mime":"image/png","base64":"..."}}` or a file path, so MCP
 can return image content.

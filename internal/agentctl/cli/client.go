@@ -22,7 +22,8 @@ type request struct {
 	Method string          `json:"method"`
 	Name   string          `json:"name,omitempty"`
 	Input  json.RawMessage `json:"input,omitempty"`
-	Client string          `json:"client,omitempty"`
+	Client  string          `json:"client,omitempty"`
+	Session string          `json:"session,omitempty"`
 }
 
 type response struct {
@@ -61,6 +62,10 @@ const maxLine = 64 << 20
 // breaks (Toru restarted, or the toggle went off and on).
 type Client struct {
 	dial func(context.Context) (net.Conn, error)
+
+	// Session goes with each call (Request.Session): `toru.exe mcp` sets
+	// one per process, so each agent session has its own live cursor.
+	Session string
 
 	mu   sync.Mutex
 	conn net.Conn
@@ -101,7 +106,7 @@ func (c *Client) Call(ctx context.Context, name string, input json.RawMessage) (
 // CallAs is Call saying who is calling: Toru tags the changes the command
 // makes with caller (board changes become "agent:<caller>").
 func (c *Client) CallAs(ctx context.Context, caller, name string, input json.RawMessage) (json.RawMessage, error) {
-	return c.do(ctx, request{Method: "call", Name: name, Input: input, Client: caller})
+	return c.do(ctx, request{Method: "call", Name: name, Input: input, Client: caller, Session: c.Session})
 }
 
 func (c *Client) do(ctx context.Context, req request) (json.RawMessage, error) {

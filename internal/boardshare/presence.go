@@ -60,6 +60,9 @@ type hereMsg struct {
 	Seq   int64           `json:"seq"`
 	Gone  bool            `json:"gone,omitempty"`
 	Body  json.RawMessage `json:"body,omitempty"`
+	// Agent is set when this is one of the sender's agents at the board,
+	// not its person (agents.go). Go sets it, never the window's body.
+	Agent *agentWire `json:"agent,omitempty"`
 }
 
 // Presence is one member's presence on a board, for the window.
@@ -75,18 +78,28 @@ type Presence struct {
 	Gone bool `json:"gone,omitempty"`
 	// Body is what their window sent, as it sent it.
 	Body json.RawMessage `json:"body,omitempty"`
+	// Agent is set when this presence is an agent's, not a person's
+	// (agents.go): Name is then the agent's, cleaned, and Agent says whose.
+	Agent *AgentInfo `json:"agent,omitempty"`
 }
 
 // presenceOut is this Toru's presence waiting for the cap: newest body per
 // board.
 type presenceOut struct {
 	mu      sync.Mutex
-	waiting map[key]hereMsg // by the board's key in the room
-	order   []key
+	waiting map[outKey]hereMsg // by the board's key in the room, and the agent
+	order   []outKey
 	last    time.Time // the last send
 	timer   *time.Timer
 	seq     int64
 	sent    int // presence messages sent, for tests
+}
+
+// outKey is whose presence is waiting: the person's (agent "") or one
+// agent's, on one board.
+type outKey struct {
+	key
+	agent string
 }
 
 // presenceIn is what was heard: the newest seq from each member on each
@@ -118,7 +131,7 @@ func (s *ShareService) Presence(id string, body string) error {
 	if !gone {
 		m.Body = append(json.RawMessage(nil), raw...)
 	}
-	s.queuePresence(k, m)
+	s.queuePresence(outKey{key: k}, m)
 	return nil
 }
 
@@ -145,11 +158,11 @@ func (s *ShareService) sharedKey(id string) (key, bool) {
 // queuePresence sends m now if the cap allows, else keeps it (newest wins)
 // for the next free moment. A gone always replaces what's waiting, so it
 // always goes.
-func (s *ShareService) queuePresence(k key, m hereMsg) {
+func (s *ShareService) queuePresence(k outKey, m hereMsg) {
 	p := &s.pres
 	p.mu.Lock()
 	if p.waiting == nil {
-		p.waiting = map[key]hereMsg{}
+		p.waiting = map[outKey]hereMsg{}
 	}
 	if _, ok := p.waiting[k]; !ok {
 		p.order = append(p.order, k)
@@ -186,8 +199,7 @@ func (s *ShareService) flushPresence() {
 	m := p.waiting[k]
 	delete(p.waiting, k)
 	// Counts up from the clock (New), so a Toru that restarts is heard again.
-	p.seq = max(p.seq+1, time.Now().UnixMicro())
-	m.Seq = p.seq
+	m.Seq = p.nextSeqLocked()
 	p.last = now
 	p.sent++
 	more := len(p.order) > 0
@@ -204,6 +216,12 @@ func (s *ShareService) flushPresence() {
 	if more {
 		s.flushPresence()
 	}
+}
+
+// nextSeqLocked is the next presence count. Called with p.mu held.
+func (p *presenceOut) nextSeqLocked() int64 {
+	p.seq = max(p.seq+1, time.Now().UnixMicro())
+	return p.seq
 }
 
 // presenceSent is how many presence messages this Toru has sent.
@@ -254,11 +272,32 @@ func (s *ShareService) onHere(from string, body json.RawMessage) {
 		s.presIn.at = map[string]map[key]bool{}
 	}
 	sk := from + "/" + k.host + "/" + k.board
+	var agent *AgentInfo
+	peer := from
+	if m.Agent != nil {
+		// One of their agents: a presence of its own, beside their person's.
+		id := cleanAgentID(m.Agent.ID)
+		if id == "" || m.Gone {
+			s.mu.Unlock()
+			return
+		}
+		sk += "/agent/" + id
+		peer = from + "/agent/" + id
+		agent = &AgentInfo{Name: s.agentLabelLocked(m.Agent.Name), Owner: s.nameLocked(from)}
+	}
 	if m.Seq <= s.presIn.seq[sk] {
 		s.mu.Unlock()
 		return // late: a newer one came first
 	}
 	s.presIn.seq[sk] = m.Seq
+	if agent != nil {
+		emit := s.emit
+		s.mu.Unlock()
+		if emit != nil {
+			emit(EventPresence, Presence{Board: local, Peer: peer, Name: agent.Name, Seq: m.Seq, Body: m.Body, Agent: agent})
+		}
+		return
+	}
 	if m.Gone {
 		delete(s.presIn.at[from], k)
 	} else {

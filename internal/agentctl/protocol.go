@@ -28,6 +28,11 @@ type Request struct {
 	// mcp`, "toru-ctl" for `toru.exe ctl`. Commands read it with Caller
 	// (the board commands tag their changes with it).
 	Client string `json:"client,omitempty"`
+	// Session tells apart two clients of the same name: one id for each
+	// `toru.exe mcp` process (two Claude Code sessions are both
+	// "claude-code"). Never saved: it only keeps each agent's live cursor
+	// on a board its own (whiteboard#69). Commands read it with Session.
+	Session string `json:"session,omitempty"`
 }
 
 // Response is one line Toru sends back.
@@ -94,7 +99,7 @@ func handle(ctx context.Context, reg *Registry, req Request) Response {
 	case "call":
 		cctx, cancel := context.WithTimeout(ctx, callTimeout)
 		defer cancel()
-		res, err := reg.Call(WithCaller(cctx, req.Client), req.Name, req.Input)
+		res, err := reg.Call(WithSession(WithCaller(cctx, req.Client), req.Session), req.Name, req.Input)
 		if err != nil {
 			resp.Error = &ErrorBody{Message: err.Error()}
 			break
@@ -110,6 +115,20 @@ func handle(ctx context.Context, reg *Registry, req Request) Response {
 }
 
 type callerKey struct{}
+
+type sessionKey struct{}
+
+// WithSession is ctx carrying the calling client's session id (a
+// request's "session").
+func WithSession(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, sessionKey{}, id)
+}
+
+// Session is the calling client's session id, "" when it gave none.
+func Session(ctx context.Context) string {
+	s, _ := ctx.Value(sessionKey{}).(string)
+	return s
+}
 
 // WithCaller is ctx carrying the name of who is calling (a request's
 // "client").
