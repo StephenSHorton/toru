@@ -5,7 +5,9 @@
 //   eased toward each update so it glides, never jumps. It hides when their
 //   pointer leaves their board window or they close the board, and fades
 //   once it has been still for a while.
-// - What they have selected: an outline in their colour, with their name.
+// - What they have selected: an outline in their colour, with their name,
+//   turned as the block is turned; a line they picked, highlighted along its
+//   path in their colour, with their name (whiteboard#78).
 // - What they type into a sticky, a block's text or a text label: the
 //   letters as they type them, with a caret in their colour.
 //
@@ -14,7 +16,8 @@
 // their renders.
 import * as React from "react"
 import { useBoard } from "./BoardView"
-import { blockTextFields, type BoardBlocks } from "./board"
+import { blockOf, blockTextFields, endOf, type BoardBlocks, type BoardLine } from "./board"
+import { edgePath } from "./edge-path"
 import type { LiveBoard } from "./live"
 import { cursorOpacity, ease, typedText, type Peer, type PresencePeers, type PresenceSender, type Point, type Typing } from "./presence"
 import { mapCaret, textSplice } from "./text-merge"
@@ -27,12 +30,14 @@ type Props = {
   peers: PresencePeers
   sender: PresenceSender
   selection: Selection
+  /** The line the window has picked, if any (usePropsSelection's `link`). */
+  line?: string | null
 }
 
 /** The editors a person types a text label in, with the text tool. */
 const labelEditor = '[data-slot="shape-text-editor"]'
 
-function PresenceLayer({ live, peers, sender, selection }: Props) {
+function PresenceLayer({ live, peers, sender, selection, line = null }: Props) {
   const api = useBoard()
   const layer = React.useRef<HTMLDivElement>(null)
   const list = React.useSyncExternalStore(peers.subscribe, peers.getPeers, peers.getPeers)
@@ -107,6 +112,9 @@ function PresenceLayer({ live, peers, sender, selection }: Props) {
     }
   }, [api, live, sender, selection])
 
+  // The line this person picked.
+  React.useEffect(() => sender.set({ line }), [sender, line])
+
   // ── others' typing, shown in their blocks ───────────────────────────
   React.useEffect(() => {
     const apply = () => {
@@ -139,7 +147,7 @@ function PresenceLayer({ live, peers, sender, selection }: Props) {
     const draw = (now: number) => {
       const dt = Math.min(100, now - prev)
       prev = now
-      place(layer.current, api, live.getState().view.blocks, peers.getPeers(), shown.current, dt)
+      place(layer.current, api, live.getState().view, peers.getPeers(), shown.current, dt)
       frame = requestAnimationFrame(draw)
     }
     frame = requestAnimationFrame(draw)
@@ -149,7 +157,7 @@ function PresenceLayer({ live, peers, sender, selection }: Props) {
   // frames (hidden) still has them where they are; cursors already shown
   // keep easing from where they are.
   React.useLayoutEffect(() => {
-    place(layer.current, api, live.getState().view.blocks, list, shown.current, 0)
+    place(layer.current, api, live.getState().view, list, shown.current, 0)
   }, [list, api, live])
 
   return (
@@ -173,6 +181,14 @@ function PeerMarks({ peer }: { peer: Peer }) {
           <span data-slot="presence-tag">{peer.name}</span>
         </div>
       ))}
+      {body.line && (
+        <div data-slot="presence-line" data-of={body.line}>
+          <svg width="1" height="1">
+            <path />
+          </svg>
+          <span data-slot="presence-tag">{peer.name}</span>
+        </div>
+      )}
       {label && (
         <div data-slot="presence-label" data-text={label.text} style={{ color: label.color }}>
           {label.text || "\u200b"}
@@ -199,8 +215,9 @@ function PeerMarks({ peer }: { peer: Peer }) {
 type BoardApi = ReturnType<typeof useBoard>
 
 /** Puts every peer's marks where they are on screen now. */
-function place(layer: HTMLDivElement | null, api: BoardApi, blocks: BoardBlocks, peers: Peer[], shown: Map<string, { at: Point; t: number }>, dt: number) {
+function place(layer: HTMLDivElement | null, api: BoardApi, view: { blocks: BoardBlocks; lines: BoardLine[] }, peers: Peer[], shown: Map<string, { at: Point; t: number }>, dt: number) {
   if (!layer) return
+  const { blocks, lines } = view
   const root = layer.parentElement
   if (!root) return
   const box = root.getBoundingClientRect()
@@ -236,9 +253,25 @@ function place(layer: HTMLDivElement | null, api: BoardApi, blocks: BoardBlocks,
       }
       const a = screen({ x: b.x, y: b.y })
       o.style.display = ""
-      o.style.transform = `translate(${a.x - 3}px, ${a.y - 3}px)`
+      // Turned about its centre, as the block is (the outline's own origin is its centre too).
+      o.style.transform = `translate(${a.x - 3}px, ${a.y - 3}px)${b.rotation ? ` rotate(${b.rotation}deg)` : ""}`
       o.style.width = `${b.width * zoom + 6}px`
       o.style.height = `${b.height * zoom + 6}px`
+    }
+    // The line they picked: its path, drawn in world units scaled to the screen.
+    const ln = el.querySelector<HTMLElement>('[data-slot="presence-line"]')
+    if (ln) {
+      const path = linePath(blocks, lines.find((l) => l.id === ln.dataset.of))
+      if (!path) ln.style.display = "none"
+      else {
+        ln.style.display = ""
+        const o = screen({ x: 0, y: 0 })
+        const d = ln.querySelector("path")!
+        if (d.getAttribute("d") !== path.d) d.setAttribute("d", path.d)
+        d.setAttribute("transform", `translate(${o.x} ${o.y}) scale(${zoom})`)
+        const m = screen(path.mid)
+        ln.querySelector<HTMLElement>('[data-slot="presence-tag"]')!.style.transform = `translate(${m.x}px, ${m.y}px) translate(-50%, 8px)`
+      }
     }
     // Their caret, and a label they're typing.
     const caret = el.querySelector<HTMLElement>('[data-slot="presence-caret"]')
@@ -258,6 +291,24 @@ function place(layer: HTMLDivElement | null, api: BoardApi, blocks: BoardBlocks,
       label.style.fontSize = `${t.label.size * zoom}px`
     }
   }
+}
+
+/** A line's path and middle on the board, between its ports as the board draws it (board.ts' lineD). */
+function linePath(blocks: BoardBlocks, line: BoardLine | undefined) {
+  if (!line) return null
+  const port = (p: string) => {
+    const b = blocks[blockOf(p)]
+    if (!b) return null
+    const side = endOf(p) as "left" | "right" | "top" | "bottom"
+    return {
+      x: side === "left" ? b.x : side === "right" ? b.x + b.width : b.x + b.width / 2,
+      y: side === "top" ? b.y : side === "bottom" ? b.y + b.height : b.y + b.height / 2,
+      side,
+    }
+  }
+  const from = port(line.from)
+  const to = port(line.to)
+  return from && to ? edgePath(from, to) : null
 }
 
 /** The caret in a block's text field, on screen in the layer's units. */

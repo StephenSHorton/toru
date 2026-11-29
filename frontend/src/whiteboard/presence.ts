@@ -41,6 +41,8 @@ type PresenceBody = {
   cursor?: Point | null
   /** What they have selected, by id. */
   selection?: string[]
+  /** The line they have picked, by id (whiteboard#78): a line is picked on its own, never with blocks. */
+  line?: string | null
   typing?: Typing | null
   /** A short message on their cursor (whiteboard#66). */
   message?: string

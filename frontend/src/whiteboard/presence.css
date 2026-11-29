@@ -61,6 +61,26 @@
     left: -2px;
     bottom: 100%;
   }
+  /* A line someone picked: along its path, over the board's own line. */
+  [data-slot="presence-line"] > svg {
+    position: absolute;
+    left: 0;
+    top: 0;
+    overflow: visible;
+  }
+  [data-slot="presence-line"] path {
+    fill: none;
+    stroke: var(--peer);
+    stroke-width: 4px;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
+  }
+  [data-slot="presence-line"] > [data-slot="presence-tag"] {
+    position: absolute;
+    left: 0;
+    top: 0;
+  }
   [data-slot="presence-caret"] {
     position: absolute;
     left: 0;
