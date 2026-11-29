@@ -94,6 +94,7 @@ type member struct {
 // JS binding name: StreamService.*
 type StreamService struct {
 	mu        sync.Mutex
+	path      string // stream.json, found once at start (NewService)
 	app       *application.App
 	self      string
 	settings  Settings
@@ -132,22 +133,38 @@ type StreamService struct {
 // NewService returns the service with persisted settings loaded. The room
 // peer id is the install's InstallID, made and saved on first run.
 func NewService() *StreamService {
-	settings := loadSettings()
-	if settings.InstallID == "" {
-		settings.InstallID = randHex(16)
-		if err := saveSettings(settings); err != nil {
-			logf("save settings: %v", err)
-		}
+	// The file is found once, here; every later save goes to the same file
+	// (saveSettings), whatever %APPDATA% says by then.
+	path, err := settingsPath()
+	if err != nil {
+		logf("settings path: %v", err)
+	}
+	settings := DefaultSettings()
+	if path != "" {
+		settings = loadSettingsFrom(path)
 	}
 	s := &StreamService{
+		path:     path,
 		self:     settings.InstallID,
 		settings: settings,
 		members:  map[string]*member{},
 		sessions: map[string]string{},
 		quit:     make(chan struct{}),
 	}
+	if settings.InstallID == "" {
+		settings.InstallID = randHex(16)
+		s.self, s.settings.InstallID = settings.InstallID, settings.InstallID
+		if err := s.saveSettings(settings); err != nil {
+			logf("save settings: %v", err)
+		}
+	}
 	s.relay = newRelay(settings, s.self, s.relayChanged)
 	return s
+}
+
+// saveSettings writes stream.json where NewService found it.
+func (s *StreamService) saveSettings(st Settings) error {
+	return saveSettingsTo(s.path, st)
 }
 
 // relayChanged runs when TURN credentials arrive, refresh or fail.
@@ -180,7 +197,7 @@ func (s *StreamService) saveSoon() {
 		s.mu.Lock()
 		settings := s.settings
 		s.mu.Unlock()
-		if err := saveSettings(settings); err != nil {
+		if err := s.saveSettings(settings); err != nil {
 			logf("save settings: %v", err)
 		}
 	})
@@ -236,7 +253,7 @@ func (s *StreamService) Shutdown() {
 	settings := s.settings
 	s.mu.Unlock()
 	if flush {
-		if err := saveSettings(settings); err != nil {
+		if err := s.saveSettings(settings); err != nil {
 			logf("save settings: %v", err)
 		}
 	}
@@ -278,7 +295,7 @@ func (s *StreamService) SetSettings(in Settings) (Settings, error) {
 	s.settings = next
 	bc := s.bc
 	s.mu.Unlock()
-	if err := saveSettings(next); err != nil {
+	if err := s.saveSettings(next); err != nil {
 		logf("save settings: %v", err)
 	}
 	var err error
@@ -387,7 +404,7 @@ func (s *StreamService) JoinRoom(code string) (State, error) {
 	s.settings.RoomCode = canon
 	settings := s.settings
 	s.mu.Unlock()
-	if err := saveSettings(settings); err != nil {
+	if err := s.saveSettings(settings); err != nil {
 		logf("save settings: %v", err)
 	}
 	s.lanRoomChanged(roomHash(room.topic))
@@ -403,7 +420,7 @@ func (s *StreamService) LeaveRoom() State {
 	s.settings.RoomCode = ""
 	settings := s.settings
 	s.mu.Unlock()
-	if err := saveSettings(settings); err != nil {
+	if err := s.saveSettings(settings); err != nil {
 		logf("save settings: %v", err)
 	}
 	s.emitState()
@@ -523,7 +540,7 @@ func (s *StreamService) onMessage(env Envelope) {
 		}
 		if salt != 0 && l != nil {
 			logf("LAN address %s is also %s's; moving", m.Lan.IP, name)
-			if err := saveSettings(settings); err != nil {
+			if err := s.saveSettings(settings); err != nil {
 				logf("save settings: %v", err)
 			}
 			l.readdress(salt)
@@ -772,7 +789,7 @@ func (s *StreamService) SetPreview(on bool) State {
 	settings := s.settings
 	live := s.bc != nil
 	s.mu.Unlock()
-	if err := saveSettings(settings); err != nil {
+	if err := s.saveSettings(settings); err != nil {
 		logf("save settings: %v", err)
 	}
 	if live {
@@ -799,7 +816,7 @@ func (s *StreamService) WatchClosed(host, session string) {
 	settings := s.settings
 	s.mu.Unlock()
 	if changed {
-		if err := saveSettings(settings); err != nil {
+		if err := s.saveSettings(settings); err != nil {
 			logf("save settings: %v", err)
 		}
 		s.emitState()

@@ -172,7 +172,7 @@ func (s *StreamService) SetVoice(noiseMode, micDevice, speakerDevice string) Sta
 	s.settings = Normalize(next)
 	settings := s.settings
 	s.mu.Unlock()
-	if err := saveSettings(settings); err != nil {
+	if err := s.saveSettings(settings); err != nil {
 		logf("save settings: %v", err)
 	}
 	s.emitState()

@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -349,21 +350,27 @@ func settingsPath() (string, error) {
 	return filepath.Join(dir, "stream.json"), nil
 }
 
-// loadSettings returns the persisted settings, or the defaults when the file
-// is missing or unreadable. Missing fields keep their default values.
+// loadSettings returns the persisted settings at the current settingsPath, or
+// the defaults when the file is missing or unreadable.
 func loadSettings() Settings {
-	settingsMu.Lock()
-	defer settingsMu.Unlock()
-	s := DefaultSettings()
 	path, err := settingsPath()
 	if err != nil {
-		return s
+		return DefaultSettings()
 	}
+	return loadSettingsFrom(path)
+}
+
+// loadSettingsFrom returns the settings in path, or the defaults when the
+// file is missing or unreadable. Missing fields keep their default values,
+// so the default name only fills in when no name was ever saved.
+func loadSettingsFrom(path string) Settings {
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return s
+		return DefaultSettings()
 	}
-	return parseSettings(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
+	return parseSettings(bytes.TrimPrefix(data, []byte("ï»¿")))
 }
 
 // parseSettings reads stream.json over the defaults. A file from before Auto
@@ -383,13 +390,26 @@ func parseSettings(data []byte) Settings {
 	return Normalize(s)
 }
 
-func saveSettings(s Settings) error {
+// writeGuard, when set (tests only), vets every stream.json write and can
+// refuse it. Nil in the app.
+var writeGuard func(path string) error
+
+// saveSettingsTo writes s to path. A StreamService passes the path it loaded
+// from at start, never a fresh lookup: a delayed save (saveSoon) that ran
+// after %APPDATA% changed used to land in the new folder. That is how a test
+// service's settings (name "Steve") overwrote the real stream.json
+// (whiteboard#77).
+func saveSettingsTo(path string, s Settings) error {
+	if path == "" {
+		return errors.New("no settings path")
+	}
+	if writeGuard != nil {
+		if err := writeGuard(path); err != nil {
+			return err
+		}
+	}
 	settingsMu.Lock()
 	defer settingsMu.Unlock()
-	path, err := settingsPath()
-	if err != nil {
-		return err
-	}
 	data, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err
