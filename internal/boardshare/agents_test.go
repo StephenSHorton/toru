@@ -1,6 +1,7 @@
 package boardshare
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -137,5 +138,79 @@ func TestAgentPresenceNeverWaits(t *testing.T) {
 	}
 	if p, ok := atA.last(); !ok || p.Board != "not-shared" || p.Agent == nil {
 		t.Fatalf("Stephen's window didn't see his agent on an unshared board: %+v", p)
+	}
+}
+
+// An agent's say (board.say, whiteboard#816) reaches Blake as that agent's,
+// where it last worked; with nowhere yet, near what's on the board; and
+// never as a change to the board.
+func TestAgentSay(t *testing.T) {
+	fast(t)
+	h := newHub()
+	sa, _, a, b, id, _ := shareAndJoin(t, h)
+	atB := listen(h, b, blakeID)
+	eventually(t, "Stephen to know Blake joined", func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.presIn.joined[blakeID][key{stephenID, id}]
+	})
+	before, err := sa.Load(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Its first say on the board: near what's there (Near).
+	AgentAt(a, id, AgentRef{ID: "s1", Name: "claude-code"}, AgentAct{Say: "Grouping these by theme next", Near: &AgentPoint{X: 10, Y: 20}})
+	eventually(t, "Blake to hear the say near what's on the board", func() bool {
+		p, ok := atB.last()
+		return ok && p.Peer == stephenID+"/agent/s1" && p.Agent != nil && p.Agent.Owner == "Stephen" && string(p.Body) == `{"cursor":{"x":10,"y":20},"say":"Grouping these by theme next"}`
+	})
+	// After it works somewhere, it says things there.
+	AgentAt(a, id, AgentRef{ID: "s1", Name: "claude-code"}, AgentAct{Cursor: &AgentPoint{X: 400, Y: 300}, Selection: []string{"n1"}})
+	AgentAt(a, id, AgentRef{ID: "s1", Name: "claude-code"}, AgentAct{Say: "Done", Near: &AgentPoint{X: 10, Y: 20}})
+	eventually(t, "Blake to hear the say where the agent last worked", func() bool {
+		p, ok := atB.last()
+		return ok && string(p.Body) == `{"cursor":{"x":400,"y":300},"say":"Done"}`
+	})
+	// Another session has its own place.
+	AgentAt(a, id, AgentRef{ID: "s2", Name: "claude-code"}, AgentAct{Say: "Hi", Near: &AgentPoint{X: 5, Y: 6}})
+	eventually(t, "Blake to hear the second session's say", func() bool {
+		p, ok := atB.last()
+		return ok && p.Peer == stephenID+"/agent/s2" && string(p.Body) == `{"cursor":{"x":5,"y":6},"say":"Hi"}`
+	})
+	// An empty board: no place, so no cursor (the window uses its corner).
+	AgentAt(a, id, AgentRef{ID: "s3", Name: "claude-code"}, AgentAct{Say: "Starting"})
+	eventually(t, "Blake to hear a say with no place", func() bool {
+		p, ok := atB.last()
+		return ok && p.Peer == stephenID+"/agent/s3" && string(p.Body) == `{"say":"Starting"}`
+	})
+
+	// Never a change: the board is as it was.
+	after, err := sa.Load(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Rev != before.Rev {
+		t.Fatalf("a say changed the board: rev %d → %d", before.Rev, after.Rev)
+	}
+}
+
+func TestAgentSayText(t *testing.T) {
+	for in, want := range map[string]string{
+		"Hello":                       "Hello",
+		"  two\nlines\tand a tab  ":   "two lines and a tab",
+		"ünïcödé counts as letters ✨": "ünïcödé counts as letters ✨",
+	} {
+		if got, err := AgentSayText(in); err != nil || got != want {
+			t.Errorf("AgentSayText(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	if _, err := AgentSayText(strings.Repeat("é", MaxAgentSay)); err != nil {
+		t.Errorf("%d letters: %v", MaxAgentSay, err)
+	}
+	for _, bad := range []string{"", "  \n ", strings.Repeat("a", MaxAgentSay+1)} {
+		if _, err := AgentSayText(bad); err == nil {
+			t.Errorf("AgentSayText(%q) passed", bad)
+		}
 	}
 }

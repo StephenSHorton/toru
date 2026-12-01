@@ -203,6 +203,10 @@ type ShareService struct {
 	pics     pictures
 	pres     presenceOut // this Toru's presence, waiting for the cap (presence.go)
 	presIn   presenceIn  // presence heard, under mu
+	// agentPlaces: where each of this Toru's agents last worked on each
+	// board, by board id + "/" + agent id, under mu, for board.say
+	// (agents.go). Only in memory, never saved.
+	agentPlaces map[string]AgentPoint
 
 	in   chan incoming
 	out  chan outgoing

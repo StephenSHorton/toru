@@ -17,11 +17,19 @@ package boardshare
 // comes from the room (the sender's name), never from the message; and its
 // name is cleaned, and never a person's: a name that is one becomes
 // "Agent".
+//
+// An agent can also say something on the board (board.say, whiteboard#816):
+// a short line (AgentAct.Say, at most MaxAgentSay characters) shown beside
+// its cursor for a few seconds, as people's cursor chat is. It rides the
+// same act, so it is never saved, never a change, and never in an export.
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
+	"unicode/utf8"
 )
 
 // AgentRef is an agent working on a board through this Toru: its session
@@ -59,7 +67,40 @@ type AgentPoint struct {
 type AgentAct struct {
 	Cursor    *AgentPoint `json:"cursor,omitempty"`
 	Selection []string    `json:"selection,omitempty"`
+	// Say is a short line the agent says on the board (board.say): the
+	// windows show it beside its cursor for a few seconds. Never saved.
+	Say string `json:"say,omitempty"`
+	// Near is where a say shows when the agent hasn't worked on this board
+	// since this Toru started (with no Cursor). Not sent: AgentAt turns it
+	// into the Cursor.
+	Near *AgentPoint `json:"-"`
 }
+
+// MaxAgentSay is the most characters a say carries, as people's cursor
+// chat (presence.ts chatMax).
+const MaxAgentSay = 52
+
+// AgentSayText is text as one line for board.say: line breaks, tabs and
+// other control characters are spaces, the ends trimmed. It fails when that
+// is empty or longer than MaxAgentSay characters.
+func AgentSayText(text string) (string, error) {
+	line := strings.TrimSpace(strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, text))
+	if line == "" {
+		return "", errors.New(`"text" is empty: give a short line to show`)
+	}
+	if n := utf8.RuneCountInString(line); n > MaxAgentSay {
+		return "", fmt.Errorf(`"text" is %d characters: a message on the board is one short line, at most %d`, n, MaxAgentSay)
+	}
+	return line, nil
+}
+
+// maxAgentPlaces bounds the places remembered (agentPlaces).
+const maxAgentPlaces = 512
 
 // maxAgentSelection bounds the ids one act outlines.
 const maxAgentSelection = 200
@@ -84,12 +125,28 @@ func AgentAt(s *ShareService, id string, a AgentRef, act AgentAct) {
 	if len(act.Selection) > maxAgentSelection {
 		act.Selection = act.Selection[:maxAgentSelection]
 	}
+	s.mu.Lock()
+	// A say with no place of its own shows where the agent last worked,
+	// else near what's on the board (Near). Every act's place is kept.
+	if s.agentPlaces == nil || len(s.agentPlaces) >= maxAgentPlaces {
+		s.agentPlaces = map[string]AgentPoint{}
+	}
+	place := id + "/" + aid
+	if act.Cursor == nil {
+		if p, ok := s.agentPlaces[place]; ok {
+			act.Cursor = &p
+		} else {
+			act.Cursor = act.Near
+		}
+	}
+	if act.Cursor != nil {
+		s.agentPlaces[place] = *act.Cursor
+	}
 	body, err := json.Marshal(act)
 	if err != nil {
+		s.mu.Unlock()
 		return
 	}
-
-	s.mu.Lock()
 	name := s.agentLabelLocked(a.Name)
 	emit := s.emit
 	// Its peer id as the others have it, when in a room, so it picks the

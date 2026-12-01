@@ -178,6 +178,21 @@
         await agent("board.add", { blocks: [{ id: "claude2", type: "sticky", x: 30, y: 640, w: 200, h: 140, props: { text: "Claude: done for now", color: "green" } }] });
         await new Promise(() => {});
       }
+      // ?scene=agent-say: Claude puts one sticky, then says what's next with
+      // board.say (whiteboard#816), each 9 s: it shows for about 5.4 s, then
+      // fades and is gone until the next. &still says it again just before
+      // it would fade, so a picture always has it.
+      if (new URLSearchParams(location.search).get("scene") === "agent-say") {
+        const still = new URLSearchParams(location.search).has("still");
+        await agent("board.delete", { items: ["claude1", "claude2"], confirm: true });
+        await sleep(400);
+        await agent("board.add", { blocks: [{ id: "claude1", type: "sticky", x: 300, y: 590, w: 200, h: 140, props: { text: "Theme: working together", color: "pink" } }] });
+        await sleep(900);
+        for (;;) {
+          await agent("board.say", { text: "Grouping these by theme next" });
+          await sleep(still ? 5000 : 9000);
+        }
+      }
       (async () => {
         await agent("board.delete", { items: ["claude1", "claude2"], confirm: true });
         for (;;) {

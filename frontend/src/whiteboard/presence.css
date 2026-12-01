@@ -173,6 +173,32 @@
     border-radius: 8px;
     padding: 1px 7px 1px 3px;
   }
+  /* An agent's say (board.say, whiteboard#816): under its tag, ringed dashed
+     as all its marks are, so it never reads as a person's chat. */
+  [data-agent] [data-slot="presence-chat"] {
+    top: 44px;
+    left: 16px;
+  }
+  [data-agent] [data-slot="presence-chat"] [data-slot="chat-line"] {
+    outline: 1.5px dashed var(--peer);
+    outline-offset: 2px;
+  }
+  /* With nowhere on the board to show it (an empty board): the window's
+     bottom right corner, above the zoom controls and clear of the blocks
+     panel on the left; tag above, message below. */
+  [data-slot="agent-say-corner"] {
+    position: absolute;
+    right: 16px;
+    bottom: 64px;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 8px;
+  }
+  [data-slot="agent-say-corner"] > [data-slot="presence-name"],
+  [data-slot="agent-say-corner"] > [data-slot="presence-chat"] {
+    position: static;
+  }
   [data-slot="agent-badge"] {
     padding: 0 4px;
     border-radius: 5px;
