@@ -381,7 +381,7 @@ function AgentMarks({ peer }: { peer: Peer }) {
           <span data-slot="presence-tag">{label}</span>
         </div>
       ))}
-      {body.cursor && (
+      {body.cursor ? (
         <div data-slot="presence-cursor" data-x={body.cursor.x} data-y={body.cursor.y}>
           <svg width="22" height="22" viewBox="0 0 22 22">
             <path d="M1.5 1.5 L1.5 15.5 L5.4 12 L8.1 18 L10.6 16.9 L8 11 L13.5 11 Z" fill="white" stroke="var(--peer)" strokeWidth="2" strokeLinejoin="round" />
@@ -391,9 +391,30 @@ function AgentMarks({ peer }: { peer: Peer }) {
             <span data-slot="agent-badge">AI</span>
             {label}
           </span>
+          {body.chat && <AgentSay chat={body.chat} label={label} />}
         </div>
+      ) : (
+        // Nowhere on the board to say it (an empty board): in the window's bottom right corner.
+        body.chat && (
+          <div data-slot="agent-say-corner">
+            <span data-slot="presence-name">
+              <span data-slot="agent-badge">AI</span>
+              {label}
+            </span>
+            <AgentSay chat={body.chat} label={label} />
+          </div>
+        )
       )}
     </div>
+  )
+}
+
+/** What an agent said (board.say, whiteboard#816), under its tag, in a dashed ring as everything of an agent's is. */
+function AgentSay({ chat, label }: { chat: Chat; label: string }) {
+  return (
+    <span data-slot="presence-chat" data-agent-say="" data-fading={chat.fading ? "" : undefined} data-text={chat.text} title={`${label} says`}>
+      <ChatBubble chat={chat}>{chat.text}</ChatBubble>
+    </span>
   )
 }
 
@@ -512,7 +533,7 @@ function place(layer: HTMLDivElement | null, api: BoardApi, view: { blocks: Boar
       // An agent's glides there in agentGlideMs, from where it was (or, the
       // first time, from a little up and left of it), and all its marks
       // fade once it has done nothing for a few seconds.
-      el.style.opacity = String(agentOpacity(p.movedAt, now))
+      el.style.opacity = String(agentOpacity(p.movedAt, now, p.sayUntil))
       if (cursor && p.body.cursor) {
         const to = p.body.cursor
         let g = glides.get(cursor)

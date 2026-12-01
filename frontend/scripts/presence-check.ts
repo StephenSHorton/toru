@@ -8,6 +8,7 @@ import {
   agentIdleMs,
   agentLabel,
   agentOpacity,
+  agentSayMs,
   AgentStage,
   agentStageMax,
   agentTypeCapMs,
@@ -298,6 +299,40 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   t = 2000;
   hear({ board: "b", peer: "pS/agent/s1", name: "Claude", seq: 2, agent: { name: "Claude", owner: "Stephen" }, body: { cursor: { x: 10, y: 10 } } });
   ok("each act counts as work, even on the same spot", list.length && peers.getPeers().find((p) => p.peer === "pS/agent/s1")!.movedAt === 2000);
+  peers.stop();
+}
+
+// An agent's say (board.say, whiteboard#816): its chat for a few seconds, then faded and gone.
+{
+  let hear: (e: PeerEvent) => void = () => {};
+  let t = 0;
+  const peers = new PresencePeers("b", { send: async () => {}, subscribe: (_b, on) => ((hear = on), () => {}) }, () => t);
+  const claude = { name: "Claude", owner: "Stephen" };
+  const get = () => peers.getPeers().find((p) => p.peer === "pS/agent/s1")!;
+  hear({ board: "b", peer: "pS/agent/s1", name: "Claude", seq: 1, agent: claude, body: { cursor: { x: 10, y: 10 }, selection: ["n1"] } });
+  ok("an agent's act carries no chat", !get().body.chat);
+  t = 1000;
+  hear({ board: "b", peer: "pS/agent/s1", name: "Claude", seq: 2, agent: claude, body: { cursor: { x: 10, y: 10 }, say: "Grouping\nthese next" } });
+  const said = get();
+  ok("its say shows as its chat, one line", said.body.chat?.text === "Grouping these next" && !said.body.chat.fading, said.body.chat);
+  ok("for a few seconds: 4 s, a little longer for a longer line, at most 6.5 s", agentSayMs("Hi") === 4100 && agentSayMs("x".repeat(chatMax)) <= 6500 && agentSayMs("x".repeat(chatMax)) > agentSayMs("Hi") && said.sayUntil === 1000 + agentSayMs("Grouping these next"), said.sayUntil);
+  ok("a say keeps the outline of what it last changed", said.body.selection?.[0] === "n1", said.body.selection);
+  ok("the agent stays shown while its say does, past the usual rest", agentOpacity(said.movedAt, 1000 + agentIdleMs + 500, said.sayUntil) === 1);
+  ok("then fades as after any act", agentOpacity(said.movedAt, said.sayUntil! + 400 + agentIdleMs + 1200, said.sayUntil) === 0);
+  hear({ board: "b", peer: "pS/agent/s1", name: "Claude", seq: 3, agent: claude, body: { say: "x".repeat(200) } });
+  ok("a say heard is cut to one short line, and keeps the agent's cursor where it was", get().body.chat?.text.length === chatMax && get().body.cursor?.x === 10, get().body);
+  t = 2000;
+  hear({ board: "b", peer: "pS/agent/s1", name: "Claude", seq: 4, agent: claude, body: { cursor: { x: 50, y: 50 }, selection: ["n2"] } });
+  ok("it keeps showing while the agent carries on working", get().body.chat?.text.length === chatMax && get().body.selection?.[0] === "n2" && get().body.cursor?.x === 50);
+  t = 0;
+  hear({ board: "b", peer: "pS/agent/s2", name: "Claude", seq: 1, agent: claude, body: { say: "Short one" } });
+  ok("a say with nowhere on the board has no cursor (the window uses its corner)", peers.getPeers().find((p) => p.peer === "pS/agent/s2")!.body.cursor === null);
+  // The real timers: faded at its time, gone 400 ms later.
+  const s2 = () => peers.getPeers().find((p) => p.peer === "pS/agent/s2")!;
+  await sleep(agentSayMs("Short one") + 150);
+  ok("at its time it fades", s2().body.chat?.fading === true, s2().body.chat);
+  await sleep(500);
+  ok("and then it's gone", !s2().body.chat && s2().sayUntil === undefined, s2().body);
   peers.stop();
 }
 

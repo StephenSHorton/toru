@@ -517,9 +517,26 @@ nowhere.
     is a person's here (this Toru's, a member's) becomes `Agent`, and the
     window does the same against the people at the board. A person's
     window body can never make it an agent, and an agent's presence carries
-    no message.
+    no message but its own `say` (`board.say`), which Go sets.
+- **Saying something (built, whiteboard#816).** `board.say` puts a short
+  line (at most 52 characters, one line) on the agent's cursor, as a
+  person's cursor chat: under its dashed `AI` tag, in its colour, ringed
+  dashed like the rest of its marks. It shows for 4 s plus 50 ms a
+  character (at most 6.5 s) while the agent carries on working, fades in
+  400 ms, and the agent stays shown until then. The cursor stays where the
+  agent last worked on that board (Go keeps each agent's last place in
+  memory, `ShareService.agentPlaces`); with none yet, at the top left of
+  what's on the board; on an empty board there is no cursor and the window
+  shows the tag and line in its bottom right corner. On the wire it is one
+  more field of the act: `{"cursor","selection","say":"..."}` (a say sends
+  no selection, so the window keeps the outline it had). Go never sends it
+  to the board's store, so it's never saved, undone or exported, and a
+  window that opens later never sees it. "Show agents' cursors" unticked
+  hides an agent's says in that window too, as it hides the rest of the
+  agent. Demo: `/presence-demo.html?scene=agent-say` (`&still` keeps it up
+  for a picture).
 - **Checks:** `go test ./internal/boardshare -run Agent`, `go test . -run
-  TestBoardCommandsShowTheAgent`, `bun run test:presence` (the stage, the
+  'TestBoardCommandsShowTheAgent|TestBoardSay'`, `bun run test:presence` (the stage, the
   glide, labels, fading), `bun run test:agent-presence-live` (two Torus in
   headless Chrome or Edge, frames painted: glide, typing pace, the
   tickbox), and `bun scripts/agent-presence-live.ts --toru`: two real Toru

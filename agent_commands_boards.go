@@ -130,6 +130,30 @@ func agentActOf(before board.Board, op board.Op) boardshare.AgentAct {
 	return act
 }
 
+// sayNear is where an agent's say shows on board b when it hasn't worked
+// there yet: the top left of what's on the board, nil for an empty board
+// (the window then shows it in its corner).
+func sayNear(b board.Board) *boardshare.AgentPoint {
+	var p *boardshare.AgentPoint
+	at := func(x, y float64) {
+		if math.IsNaN(x) || math.IsNaN(y) || math.IsInf(x, 0) || math.IsInf(y, 0) {
+			return
+		}
+		if p == nil {
+			p = &boardshare.AgentPoint{X: x, Y: y}
+			return
+		}
+		p.X, p.Y = min(p.X, x), min(p.Y, y)
+	}
+	for _, x := range b.Blocks {
+		at(x.X, x.Y)
+	}
+	for _, x := range b.Frames {
+		at(x.X, x.Y)
+	}
+	return p
+}
+
 // Board events.
 const (
 	evBoardOp       = "board:op" // {board, op}: see boardOpEvent
@@ -971,6 +995,41 @@ func registerBoardAgentCommands(reg *agentctl.Registry, d boardAgentDeps) {
 				return nil, err
 			}
 			return map[string]any{"rev": op.Rev, "removed": op.Delete}, nil
+		},
+	})
+
+	reg.Register(agentctl.Command{
+		Name: "board.say",
+		Description: fmt.Sprintf("Say something to the people at a board, as cursor chat: a short line (at most %d characters) shown for a few seconds beside your cursor, ", boardshare.MaxAgentSay) +
+			"where you last changed the board (else near what's on it), marked as yours with your name and whose agent you are. " +
+			"On a shared board everyone at it sees it. It is never saved: not on the board, not in its undo history, not in an export. " +
+			"Use it sparingly, to say what you're about to do or what you just did.",
+		Input: schema(map[string]any{
+			"id":   propBoard,
+			"text": map[string]any{"type": "string", "minLength": 1, "maxLength": boardshare.MaxAgentSay, "description": "The line to show: one line, at most 52 characters."},
+		}, "id", "text"),
+		Handler: func(ctx context.Context, in json.RawMessage) (any, error) {
+			v, err := decode[struct {
+				ID   string `json:"id"`
+				Text string `json:"text"`
+			}](in)
+			if err != nil {
+				return nil, err
+			}
+			text, err := boardshare.AgentSayText(v.Text)
+			if err != nil {
+				return nil, err
+			}
+			// Read only, for where it shows: a say never changes the board.
+			b, err := d.boards.Load(v.ID)
+			if err != nil {
+				return nil, err
+			}
+			if d.agentAt == nil {
+				return nil, errors.New("board windows can't show messages right now")
+			}
+			d.agentAt(v.ID, boardshare.AgentRef{ID: agentctl.Session(ctx), Name: agentctl.Caller(ctx)}, boardshare.AgentAct{Say: text, Near: sayNear(b)})
+			return map[string]any{"said": text}, nil
 		},
 	})
 

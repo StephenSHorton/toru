@@ -46,6 +46,12 @@ type PresenceBody = {
   typing?: Typing | null
   /** Their cursor chat, while it's open (whiteboard#66). */
   chat?: Chat | null
+  /**
+   * An agent's act only (Go sets it, board.say, whiteboard#816): a short
+   * line it says on the board. The window shows it as the agent's chat
+   * (`chat`) for agentSayMs, then fades it. Never saved.
+   */
+  say?: string
 }
 
 /**
@@ -279,6 +285,8 @@ type Peer = {
   movedAt: number
   /** Set for an agent: its name and whose it is (`label` says both). */
   agent?: AgentInfo
+  /** An agent's say (board.say): shown until this time (ms), then fades over chatFadeMs. */
+  sayUntil?: number
 }
 
 /** An agent's cursor fades once it has done nothing for this long (people's: idleMs). */
@@ -310,6 +318,8 @@ class PresencePeers {
   private sweep: ReturnType<typeof setInterval>
   private off: () => void
   private now: () => number
+  /** An agent's say fading, then going (board.say), by peer. */
+  private sayTimers = new Map<string, ReturnType<typeof setTimeout>[]>()
 
   constructor(board: string, link: PresenceLink, now: () => number = Date.now) {
     this.now = now
@@ -336,12 +346,27 @@ class PresencePeers {
     }
     const t = this.now()
     if (e.agent) {
-      // An agent: each act is it doing something. It never types live nor
-      // carries a message: what it types shows from its change (AgentStage).
+      // An agent: each act is it doing something. It never types live: what
+      // it types shows from its change (AgentStage). It can say a short line
+      // (board.say, whiteboard#816), shown as its chat for agentSayMs while
+      // it carries on working, then faded.
       const name = String(e.agent.name || "Agent").slice(0, 32)
       const agent: AgentInfo = { name, owner: e.agent.owner ? String(e.agent.owner).slice(0, 64) : undefined, mine: !!e.agent.mine }
-      const body: PresenceBody = { cursor: e.body?.cursor ?? was?.body.cursor ?? null, selection: Array.isArray(e.body?.selection) ? e.body!.selection : [] }
-      this.peers.set(e.peer, { peer: e.peer, name, color: was?.color ?? colorOf(e.peer), seq: e.seq, body, heardAt: t, movedAt: t, agent })
+      const say = typeof e.body?.say === "string" ? chatText(e.body.say).trim() : ""
+      let chat = was?.body.chat ?? null
+      let sayUntil = was?.sayUntil
+      if (say) {
+        chat = { text: say }
+        sayUntil = t + agentSayMs(say)
+        this.sayLater(e.peer, sayUntil)
+      } else if (sayUntil === undefined || t >= sayUntil + chatFadeMs) {
+        chat = null
+        sayUntil = undefined
+      }
+      // A say keeps what it last outlined; any other act outlines its own.
+      const selection = Array.isArray(e.body?.selection) ? e.body!.selection : say ? (was?.body.selection ?? []) : []
+      const body: PresenceBody = { cursor: e.body?.cursor ?? was?.body.cursor ?? null, selection, chat }
+      this.peers.set(e.peer, { peer: e.peer, name, color: was?.color ?? colorOf(e.peer), seq: e.seq, body, heardAt: t, movedAt: t, agent, sayUntil })
       this.changed()
       return
     }
@@ -363,6 +388,19 @@ class PresencePeers {
       movedAt: moved ? t : was!.movedAt,
     })
     this.changed()
+  }
+
+  /** An agent's say fades at `until` and goes chatFadeMs later, unless it said something newer. */
+  private sayLater(peer: string, until: number) {
+    for (const x of this.sayTimers.get(peer) ?? []) clearTimeout(x)
+    const step = (fading: boolean) => () => {
+      const p = this.peers.get(peer)
+      if (!p || p.sayUntil !== until || !p.body.chat) return
+      this.peers.set(peer, { ...p, body: { ...p.body, chat: fading ? { ...p.body.chat, fading: true } : null }, sayUntil: fading ? until : undefined })
+      this.changed()
+    }
+    const wait = Math.max(0, until - this.now())
+    this.sayTimers.set(peer, [setTimeout(step(true), wait), setTimeout(step(false), wait + chatFadeMs)])
   }
 
   private expire() {
@@ -408,6 +446,8 @@ class PresencePeers {
   stop() {
     this.off()
     clearInterval(this.sweep)
+    for (const ts of this.sayTimers.values()) for (const x of ts) clearTimeout(x)
+    this.sayTimers.clear()
   }
 }
 
@@ -571,8 +611,18 @@ const agentSettleMs = 180
 /** A change to more blocks than this shows at once (AgentStage.act). */
 const agentStageMax = 24
 
-/** How faded an agent's cursor is: 1 while it works, to 0 a second after it has done nothing for agentIdleMs. */
-function agentOpacity(movedAt: number, now: number) {
+/** An agent's say (board.say) shows this long: 4 s, and a little more for a longer line, at most 6.5 s. */
+function agentSayMs(text: string) {
+  return Math.min(6500, 4000 + 50 * [...text].length)
+}
+
+/**
+ * How faded an agent's cursor is: 1 while it works, to 0 a second after it
+ * has done nothing for agentIdleMs. With a say showing (`sayUntil`), it
+ * stays until the say has faded, then fades as after any act.
+ */
+function agentOpacity(movedAt: number, now: number, sayUntil?: number) {
+  if (sayUntil !== undefined) movedAt = Math.max(movedAt, sayUntil + chatFadeMs - agentIdleMs)
   const still = now - movedAt
   if (still < agentIdleMs) return 1
   return Math.max(0, 1 - (still - agentIdleMs) / 1000)
@@ -718,6 +768,7 @@ export {
   agentIdleMs,
   agentLabel,
   agentOpacity,
+  agentSayMs,
   agentStageMax,
   agentTypeCapMs,
   agentTypeCps,

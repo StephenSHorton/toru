@@ -28,6 +28,11 @@
 //    unticking "Show agents' cursors" shows changes as they land.
 // 4. Two sessions are two cursors, in two colours.
 // 5. An agent that has done nothing for a few seconds fades out.
+// 6. What an agent says (board.say, whiteboard#816) shows on its cursor in
+//    Blake's window (and Stephen's), marked as the agent's, where it last
+//    worked; fades after a few seconds; and is never on the board. With
+//    "Show agents' cursors" unticked it isn't shown either. On an empty
+//    board it shows in the window's corner, clear of the bars.
 import { createServer } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
@@ -495,8 +500,26 @@ window.__a = {
       tag: el.querySelector('[data-slot="presence-name"]')?.textContent,
       cursor: c ? { x: +c.dataset.x, y: +c.dataset.y, shownX: +(c.dataset.shownX ?? NaN), shownY: +(c.dataset.shownY ?? NaN) } : null,
       outlines: [...el.querySelectorAll('[data-slot="presence-outline"]')].map((o) => ({ of: o.dataset.of, tag: o.textContent, style: getComputedStyle(o).borderTopStyle })),
+      say: (() => {
+        const s = el.querySelector('[data-agent-say]');
+        if (!s) return null;
+        const line = s.querySelector('[data-slot="chat-line"]');
+        const r = s.getBoundingClientRect();
+        return { text: line?.textContent, fading: s.hasAttribute('data-fading'), onCursor: !!s.closest('[data-slot="presence-cursor"]'), ring: line ? getComputedStyle(line).outlineStyle : null, width: r.width, opacity: +getComputedStyle(s).opacity };
+      })(),
     };
   }),
+  // The say in the window's corner (an empty board), and whether it's clear of the board's bars and panels.
+  corner: () => {
+    const c = document.querySelector('[data-slot="agent-say-corner"]');
+    if (!c) return null;
+    const r = c.getBoundingClientRect();
+    const hits = [...document.querySelectorAll('[data-slot="drawing-bar"], [data-slot="block-gallery"], [data-slot="props-panel"]')].filter((el) => { const o = el.getBoundingClientRect(); return o.width && o.height && r.left < o.right && o.left < r.right && r.top < o.bottom && o.top < r.bottom; }).map((el) => el.dataset.slot);
+    const peer = c.closest('[data-slot="presence-peer"]');
+    return { text: c.querySelector('[data-slot="chat-line"]')?.textContent, tag: c.querySelector('[data-slot="presence-name"]')?.textContent, badge: c.querySelector('[data-slot="agent-badge"]')?.textContent, label: peer?.dataset.label, inWindow: r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && r.width > 40, hits, opacity: +(peer?.style.opacity || 1) };
+  },
+  // Whether any block on the board shows this text.
+  onBoard: (text) => [...document.querySelectorAll('[data-slot="board-block"]')].some((b) => b.textContent.includes(text) || [...b.querySelectorAll('textarea')].some((t) => t.value.includes(text))),
   people: () => [...document.querySelectorAll('[data-slot="presence-peer"]:not([data-agent])')].map((el) => el.dataset.name),
   // Watches one block from now: each time the board changes, every 10 ms and every frame.
   watch: (id) => {
@@ -522,7 +545,18 @@ window.__a = {
 true`;
 
 const textOf = (pg: Page, id: string) => pg.evaluate<string | null>(`document.querySelector('[data-slot="board-block"][data-block="${id}"] textarea')?.value ?? null`);
-type AgentView = { peer: string; name: string; label: string; color: string; opacity: number; badge?: string; tag?: string; cursor: { x: number; y: number; shownX: number; shownY: number } | null; outlines: { of: string; tag: string; style: string }[] };
+type AgentView = {
+  peer: string;
+  name: string;
+  label: string;
+  color: string;
+  opacity: number;
+  badge?: string;
+  tag?: string;
+  cursor: { x: number; y: number; shownX: number; shownY: number } | null;
+  outlines: { of: string; tag: string; style: string }[];
+  say: { text?: string; fading: boolean; onCursor: boolean; ring: string | null; width: number; opacity: number } | null;
+};
 type Sample = { t: number; has: boolean; opacity: number | null; translate: string | null; text: string | null; shownX?: number; caret: boolean };
 
 async function main() {
@@ -604,11 +638,42 @@ async function main() {
   const faded = await until("the agents to fade", peers, (l) => l.length > 0 && l.every((p) => p.opacity < 0.05), 9000);
   ok("an agent that has done nothing for a few seconds fades out", faded.length > 0 && faded.every((p) => p.opacity < 0.05), faded.map((p) => p.opacity));
 
+  // 6. Saying something (board.say, whiteboard#816).
+  const line = "Grouping these by theme next";
+  const revOf = async () => (await agent("s1", "board.read", {})).result.board.rev as number;
+  const revBefore = await revOf();
+  const say = await agent("s1", "board.say", { text: line });
+  ok("board.say answers at once with what it said", say.ms < 300 && say.result?.said === line, { ms: Math.round(say.ms), result: say.result });
+  const heard = await until("the say in Blake's window", peers, (l) => l.some((p) => p.say?.text === line), 4000);
+  const sayAt = Date.now();
+  const sp = heard.find((p) => p.say?.text === line);
+  ok("Blake's window shows what Stephen's agent said, on its cursor", !!sp?.say?.onCursor && sp.say.width > 40 && sp.opacity > 0.95, sp);
+  ok("marked as the agent's: its AI badge, its tag reading whose agent it is, a dashed ring", sp?.badge === "AI" && sp.label === "Claude · Stephen's" && sp.tag?.includes("Claude · Stephen's") === true && sp.say?.ring === "dashed", sp && { badge: sp.badge, label: sp.label, ring: sp.say?.ring });
+  ok("where that agent last worked on the board (the sticky it moved)", sp?.cursor?.x === 880 && sp.cursor.y === 405, sp?.cursor);
+  const mineSaid = await until("Stephen's window", () => a.evaluate<AgentView[]>(`__a.peers()`), (l) => l.some((p) => p.say?.text === line), 3000);
+  ok("Stephen's own window shows it too, as his agent's", mineSaid.some((p) => p.say?.text === line && p.label === "Claude · yours"), mineSaid.map((p) => [p.label, p.say?.text]));
+  const fading = await until("the say to fade", peers, (l) => l.some((p) => p.say?.text === line && p.say.fading), 9000);
+  const fadeMs = Date.now() - sayAt;
+  ok("it shows for a few seconds, then fades", fading.some((p) => p.say?.fading) && fadeMs >= 3500 && fadeMs <= 7500, { fadeMs });
+  const gone = await until("the say to go", peers, (l) => !l.some((p) => p.say), 3000);
+  ok("and is gone", !gone.some((p) => p.say), gone.map((p) => p.say));
+  const rested = await until("the agent to rest", peers, (l) => l.length > 0 && l.every((p) => p.opacity < 0.05), 6000);
+  ok("then the agent rests as after any act", rested.every((p) => p.opacity < 0.05), rested.map((p) => p.opacity));
+  const revAfter = await revOf();
+  ok("it was never a change: the board's rev is as it was", revAfter === revBefore, { revBefore, revAfter });
+  ok("and it's on no block in Blake's board", !(await b.evaluate<boolean>(`__a.onBoard(${JSON.stringify(line)})`)));
+  const long = await agent("s1", "board.say", { text: "x".repeat(53) }).then(() => "passed", (e) => String(e));
+  ok("a line over 52 characters is refused", /52/.test(long), long);
+
   // 3. Show agents' cursors, unticked: changes show as they land.
   await b.evaluate(`document.querySelector('[data-show-agents]').click()`);
   await sleep(300);
   const none = await peers();
   ok("unticking Show agents' cursors takes the agents away", none.length === 0, none.length);
+  await agent("s1", "board.say", { text: "Not shown with agents off" });
+  await sleep(800);
+  const quiet = await b.evaluate<boolean>(`!document.querySelector('[data-agent-say]')`);
+  ok("with it unticked, what an agent says isn't shown in that window either", quiet);
   await b.evaluate(`__a.watch('ag4')`);
   await agent("s1", "board.add", { blocks: [{ id: "ag4", type: "sticky", x: 700, y: 560, w: 200, h: 150, props: { text: "Shown as it lands", color: "yellow" } }] });
   await until("ag4", () => textOf(b, "ag4"), (t) => t === "Shown as it lands", 4000);
@@ -620,6 +685,20 @@ async function main() {
   await agent("s1", "board.update", { blocks: [{ id: "ag4", props: { text: "Shown as it lands, and back on" } }] });
   const back = await until("the agent back", peers, (l) => l.length > 0, 3000);
   ok("ticking it again brings agents back", back.length > 0);
+
+  // 6. An empty board: a new session says something with nowhere on it to be.
+  const doc = (await agent("s1", "board.read", {})).result.board;
+  const all = [...(doc.blocks ?? []), ...(doc.frames ?? []), ...(doc.links ?? []), ...(doc.ink ?? [])].map((x: { id: string }) => x.id);
+  if (all.length) await agent("s1", "board.delete", { items: all, confirm: true });
+  const left = (await agent("s1", "board.read", {})).result.board;
+  ok("(the board is empty now)", !(left.blocks ?? []).length && !(left.frames ?? []).length, { blocks: left.blocks?.length, frames: left.frames?.length });
+  await agent("s5", "board.say", { text: "Starting a fresh board" });
+  type Corner = { text?: string; tag?: string; badge?: string; label?: string; inWindow: boolean; hits: string[]; opacity: number } | null;
+  const corner = await until("the say in the corner", () => b.evaluate<Corner>(`__a.corner()`), (c) => c?.text === "Starting a fresh board", 4000);
+  ok("on an empty board, what an agent says shows in the window's corner, marked as the agent's", corner?.text === "Starting a fresh board" && corner.badge === "AI" && corner.label === "Claude · Stephen's" && corner.tag?.includes("Claude · Stephen's") === true && corner.opacity > 0.95, corner);
+  ok("inside the window and clear of the drawing bar and the panels", !!corner?.inWindow && corner.hits.length === 0, corner && { inWindow: corner.inWindow, hits: corner.hits });
+  const cornerGone = await until("the corner say to go", () => b.evaluate<Corner>(`__a.corner()`), (c) => c === null, 9000);
+  ok("and fades away there too", cornerGone === null);
 }
 
 // A run that hangs fails instead of holding things up.

@@ -239,6 +239,16 @@ board windows as a `board:op` event:
   then takes: each change goes to the board's owner, under the agent's name
   and its person's (`agent:Claude Code (Blake)`). Sharing itself is the
   person's: only the board window's Share button does it.
+- `board.say` (whiteboard#816): say something to the people at a board, as
+  cursor chat. `text` is one short line, at most 52 characters (line breaks
+  become spaces; longer or empty is an error). It shows for 4 to 6.5 s
+  beside the agent's live cursor, where it last changed that board (else at
+  the top left of what's on it; on an empty board, in the window's bottom
+  right corner), under its dashed `AI` tag (`Claude · Stephen's`), then
+  fades. Every window with the board open sees it: this Toru's, and on a
+  shared board everyone's. It is never saved: not a board op, not in the
+  undo history, the board file or an export; it rides only the agent's
+  presence (`docs/whiteboard.md`, "Agents at a board, live").
 
 `board.snapshot` and `board.act` (the window's live controls, through UI
 SDK's `createAgent`) are the board window's own commands while it is open:
