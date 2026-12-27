@@ -1,3 +1,8 @@
+> [!IMPORTANT]
+> **Toru is archived.** It is being replaced by **[Mantel](https://github.com/HortonSoftware/mantel)**, a rewrite in Rust built around its own taskbar. Mantel's repository is private for now, so the link only opens for people with access.
+>
+> The last version of Toru stays available under [Releases](https://github.com/StephenSHorton/toru/releases/latest). It gets no more updates.
+
 <p align="center"><img src=".github/assets/toru-banner.png" alt="Toru" width="720"></p>
 
 # Toru (撮る)
