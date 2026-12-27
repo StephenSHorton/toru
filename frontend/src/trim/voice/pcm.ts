@@ -1,5 +1,5 @@
 // Pure helpers for mic voiceover takes (recorder.ts): no browser or Go calls,
-// so scripts/voice-check.ts can run them under bun (listMics only touches
+// so scripts/voiceover-check.ts can run them under bun (listMics only touches
 // navigator when called).
 
 export type MicOption = { id: string; label: string };

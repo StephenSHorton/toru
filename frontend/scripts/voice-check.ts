@@ -1,100 +1,132 @@
-// voice-check.ts checks the mic voiceover pieces that run without a mic
-// (Irori #129): where a take lands (placeVoiceTake), which WebView mic
-// matches the Replay settings mic (matchMic) and the 16-bit conversion.
-// Run: bun scripts/voice-check.ts
-import { clipEnd, toExportRequest, VOICE_TRACK, type Media, type Project } from "../src/trim/project";
-import { placeVoiceTake } from "../src/trim/project";
-import { matchMic, toPcm16 } from "../src/trim/voice/pcm";
+// voice-check exercises the voice preset project ops (src/trim/voice.ts):
+// which clips can take a preset, applying one (the clip plays the render,
+// remembers its original and levels), switching presets (always from the
+// original), Off (everything back), undo-safety (inputs untouched) and that
+// the clip's range, timing and volume survive.
+//
+//   bun scripts/voice-check.ts
+import { appendClip, findClip, insertClip, newProject, type Media, type Project } from "../src/trim/project";
+import { canVoice, mixStream, voicePreset, voiceSource, withVoice } from "../src/trim/voice";
 
-let failed = 0;
-function check(name: string, ok: boolean, got?: unknown) {
-  if (!ok) {
-    failed++;
-    console.error(`FAIL ${name}${got === undefined ? "" : `: ${JSON.stringify(got)}`}`);
+let pass = 0;
+let fail = 0;
+function ok(name: string, cond: boolean, detail?: unknown) {
+  if (cond) pass++;
+  else {
+    fail++;
+    console.log(`FAIL ${name}${detail === undefined ? "" : `: ${JSON.stringify(detail)}`}`);
   }
 }
 
-const video: Media = { id: "v", path: "C:\\v\\v.mp4", url: "", kind: "video", duration: 30, width: 1920, height: 1080, fps: 30, hasAudio: true, tracks: [] };
-const take = (id: string, duration: number): Media => ({ id, path: `C:\\voice\\${id}.wav`, url: "", kind: "audio", duration, width: 0, height: 0, fps: 0, hasAudio: true, tracks: [] });
+const media = (id: string, kind: Media["kind"], extra: Partial<Media> = {}): Media => ({
+  id,
+  path: `C:/clips/${id}`,
+  url: `/__media/${id}/x`,
+  kind,
+  duration: 20,
+  width: kind === "audio" ? 0 : 1920,
+  height: kind === "audio" ? 0 : 1080,
+  fps: kind === "audio" ? 0 : 60,
+  hasAudio: true,
+  tracks: [{ index: 0, title: "", isMix: false }],
+  ...extra,
+});
 
-const base: Project = {
-  version: 3,
-  id: "proj",
-  name: "p",
-  canvas: { width: 1920, height: 1080, fps: 30 },
-  media: [video],
+const rec = media("rec", "video", {
   tracks: [
-    { id: "vt", kind: "video", muted: false, hidden: false, locked: false, clips: [{ id: "c", media: "v", start: 0, in: 0, out: 30, speed: 1, volume: 1, muted: false, fadeIn: 0, fadeOut: 0, transform: { x: 0.5, y: 0.5, scale: 1, opacity: 1 }, filters: { brightness: 0, contrast: 1, saturation: 1, look: "none", blur: 0 } }] },
-    { id: "at", kind: "audio", muted: false, hidden: false, locked: false, clips: [] },
+    { index: 0, title: "All audio", isMix: true },
+    { index: 1, title: "Game", isMix: false },
+    { index: 2, title: "Microphone", isMix: false },
   ],
-  texts: [],
-  crop: null,
+});
+const take = media("take", "audio");
+const processed = media("take-voice", "audio", { path: "C:/cache/voice-1.flac" });
+const processed2 = media("take-polish", "audio", { path: "C:/cache/polish-1.flac" });
+
+let p: Project = newProject(rec);
+const audioTrack = p.tracks.find((t) => t.kind === "audio")!;
+p = { ...p, media: [...p.media, take] };
+p = insertClip(p, audioTrack.id, take.id, 2);
+const videoClip = p.tracks.find((t) => t.kind === "video")!.clips[0];
+const takeClip = p.tracks.find((t) => t.kind === "audio")!.clips[0];
+// Give the take some settings that must survive.
+p = {
+  ...p,
+  tracks: p.tracks.map((t) =>
+    t.id === audioTrack.id
+      ? { ...t, clips: t.clips.map((c) => ({ ...c, in: 1.5, out: 9, volume: 1.4, fadeIn: 0.5, levels: [{ source: 0, index: 0, volume: 80, muted: false }] })) }
+      : t,
+  ),
 };
 
-// First take: a new Voice track (the empty "Audio 1" is left alone), exactly at start.
-const r1 = placeVoiceTake(base, take("t1", 4), 5.25)!;
-check("placed", !!r1);
-const voice = r1.project.tracks.filter((t) => t.name === VOICE_TRACK);
-check("one Voice track", voice.length === 1, r1.project.tracks.map((t) => t.name ?? t.kind));
-check("Voice track is audio, last", voice[0]?.kind === "audio" && r1.project.tracks.at(-1)?.id === voice[0]?.id);
-check("the plain audio track stays empty", r1.project.tracks.find((t) => t.id === "at")!.clips.length === 0);
-const c1 = voice[0].clips[0];
-check("exact start", c1.id === r1.clipId && c1.start === 5.25 && c1.in === 0 && c1.out === 4, c1);
-check("media added", r1.project.media.some((m) => m.id === "t1"));
-check("input untouched", base.tracks.length === 2 && base.media.length === 1);
+ok("mixStream picks the mix", mixStream(rec) === 0);
+ok("mixStream without a mix", mixStream(media("x", "audio", { tracks: [{ index: 3, title: "", isMix: false }] })) === 3);
+ok("mixStream no tracks", mixStream(media("y", "audio", { tracks: [] })) === 0);
 
-// Second take after the first: same Voice track.
-const r2 = placeVoiceTake(r1.project, take("t2", 2), 10)!;
-check("reuses the free Voice track", r2.project.tracks.filter((t) => t.name === VOICE_TRACK).length === 1);
-// Overlapping take: a second Voice track, still exactly at its start (not moved).
-const r3 = placeVoiceTake(r2.project, take("t3", 3), 6)!;
-const v3 = r3.project.tracks.filter((t) => t.name === VOICE_TRACK);
-check("overlap gets another Voice track", v3.length === 2);
-check("overlap not moved", v3[1].clips[0].start === 6, v3[1].clips[0]);
-// Locked Voice track: not used.
-const locked: Project = { ...r1.project, tracks: r1.project.tracks.map((t) => (t.name === VOICE_TRACK ? { ...t, locked: true } : t)) };
-const r4 = placeVoiceTake(locked, take("t4", 1), 20)!;
-check("locked Voice track skipped", r4.project.tracks.filter((t) => t.name === VOICE_TRACK).length === 2);
-// Latency pushed the start below 0: the head is trimmed, the rest stays aligned.
-const r5 = placeVoiceTake(base, take("t5", 3), -0.04)!;
-const c5 = r5.project.tracks.find((t) => t.name === VOICE_TRACK)!.clips[0];
-check("negative start trims the head", c5.start === 0 && Math.abs(c5.in - 0.04) < 1e-9 && c5.out === 3 && Math.abs(clipEnd(c5) - 2.96) < 1e-9, c5);
-// Not audio, or too short: nothing.
-check("video media refused", placeVoiceTake(base, video, 0) === null);
-check("tiny take refused", placeVoiceTake(base, take("t6", 0.05), 0) === null);
-// The export request carries the take on its audio track.
-const req = toExportRequest(r1.project, { preset: "source" } as never);
-const at = req.project.tracks.find((t) => t.clips.some((c) => c.media === "t1"));
-check("export has the take", !!at && at.kind === "audio" && at.clips[0].start === 5250, at?.clips[0]);
-
-// matchMic: dshow names vs WebView labels.
-const mics = [
-  { id: "default", label: "Default - Microphone (Shure MV7+)" },
-  { id: "a", label: "Microphone (Shure MV7+)" },
-  { id: "b", label: "Headset Microphone (Arctis Nova Pro Wireless)" },
-  { id: "c", label: "Line In (Realtek(R) Audio)" },
-];
-check("exact", matchMic(mics, "Microphone (Shure MV7+)")?.id === "a");
-check("case-insensitive", matchMic(mics, "line in (realtek(r) audio)")?.id === "c");
-check("dshow 31-char cut", matchMic(mics, "Headset Microphone (Arctis Nova")?.id === "b");
-check("never the 'default' alias", matchMic([{ id: "default", label: "Default - X Mic" }], "X Mic") === undefined);
-// Real WebView2 labels carry the USB id (seen on Blake's PC, 2026-11-02).
-const real = [
-  { id: "default", label: "Default - Microphone (Shure MV7+) (14ed:1019)" },
-  { id: "mv7", label: "Microphone (Shure MV7+) (14ed:1019)" },
-  { id: "nova", label: "Microphone (Arctis Nova Pro Wireless) (1038:12e0)" },
-];
-check("USB id suffix", matchMic(real, "Microphone (Shure MV7+)")?.id === "mv7");
-check("none", matchMic(mics, "") === undefined && matchMic(mics, "Webcam") === undefined);
-
-// toPcm16: clipped, little-endian, symmetric ends.
-const pcm = toPcm16(new Float32Array([0, 1, -1, 2, -2, 0.5]));
-const dv = new DataView(pcm.buffer);
-const s = [0, 1, 2, 3, 4, 5].map((i) => dv.getInt16(i * 2, true));
-check("pcm16", JSON.stringify(s) === JSON.stringify([0, 32767, -32768, 32767, -32768, 16384]), s);
-
-if (failed) {
-  console.error(`voice: ${failed} check(s) failed`);
-  process.exit(1);
+ok("video clip can't take a preset", !canVoice(p, videoClip.id));
+ok("audio clip can", canVoice(p, takeClip.id));
+ok("unknown clip", !canVoice(p, "nope"));
+{
+  const locked = { ...p, tracks: p.tracks.map((t) => (t.id === audioTrack.id ? { ...t, locked: true } : t)) };
+  ok("locked track can't", !canVoice(locked, takeClip.id));
+  ok("locked track: withVoice no-op", withVoice(locked, takeClip.id, "voice", processed) === locked);
 }
-console.log("voice: all checks passed");
+{
+  // Extract audio puts a recording's sound on an audio track: that can.
+  const q = appendClip({ ...p, tracks: p.tracks.map((t) => (t.id === audioTrack.id ? { ...t, clips: [] } : t)) }, rec.id);
+  const onAudio = q.tracks.find((t) => t.kind === "audio")!.clips[0];
+  if (onAudio) ok("recording sound on an audio track can", canVoice(q, onAudio.id));
+}
+
+ok("preset off by default", voicePreset(takeClip) === "off");
+
+// Apply.
+const before = JSON.stringify(p);
+const a = withVoice(p, takeClip.id, "voice", processed);
+ok("input untouched", JSON.stringify(p) === before);
+const ac = findClip(a, takeClip.id)!.clip;
+ok("plays the render", ac.media === processed.id, ac.media);
+ok("render added to media", a.media.some((m) => m.id === processed.id));
+ok("remembers the original", ac.voice?.media === take.id && ac.voice?.preset === "voice", ac.voice);
+ok("remembers the levels", ac.voice?.levels?.[0]?.volume === 80, ac.voice);
+ok("levels baked in", ac.levels === undefined);
+ok("range/timing/volume kept", ac.in === 1.5 && ac.out === 9 && ac.start === takeClip.start && ac.volume === 1.4 && ac.fadeIn === 0.5, ac);
+ok("voicePreset", voicePreset(ac) === "voice");
+ok("voiceSource is the original", voiceSource(a, ac).media?.id === take.id && voiceSource(a, ac).levels?.[0]?.volume === 80);
+ok("can still change it", canVoice(a, takeClip.id));
+
+// Another preset: from the original, not stacked on the first render.
+const b = withVoice(a, takeClip.id, "polish", processed2);
+const bc = findClip(b, takeClip.id)!.clip;
+ok("switch plays the new render", bc.media === processed2.id);
+ok("switch keeps the true original", bc.voice?.media === take.id && bc.voice?.preset === "polish", bc.voice);
+ok("switch keeps the levels", bc.voice?.levels?.[0]?.volume === 80);
+
+// Off.
+const c = withVoice(b, takeClip.id, "off", null);
+const cc = findClip(c, takeClip.id)!.clip;
+ok("off plays the original", cc.media === take.id);
+ok("off clears voice", cc.voice === undefined);
+ok("off restores levels", cc.levels?.[0]?.volume === 80);
+ok("off keeps the rest", cc.in === 1.5 && cc.out === 9 && cc.volume === 1.4);
+ok("off on a clean clip is harmless", findClip(withVoice(p, takeClip.id, "off", null), takeClip.id)!.clip.media === take.id);
+
+// A clip without levels stays without them.
+{
+  const q = { ...p, tracks: p.tracks.map((t) => (t.id === audioTrack.id ? { ...t, clips: t.clips.map((x) => ({ ...x, levels: undefined })) } : t)) };
+  const on = withVoice(q, takeClip.id, "light", processed);
+  const off = withVoice(on, takeClip.id, "off", null);
+  const oc = findClip(off, takeClip.id)!.clip;
+  ok("no levels: none stored", findClip(on, takeClip.id)!.clip.voice?.levels === undefined);
+  ok("no levels: none after off", oc.levels === undefined && !("levels" in oc));
+}
+
+// Survives a save (JSON round trip).
+{
+  const saved = JSON.parse(JSON.stringify(b)) as Project;
+  const sc = findClip(saved, takeClip.id)!.clip;
+  ok("saved project keeps voice", sc.voice?.preset === "polish" && sc.voice.media === take.id);
+}
+
+console.log(`${pass} passed, ${fail} failed`);
+if (fail) process.exit(1);

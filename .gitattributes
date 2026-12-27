@@ -19,3 +19,4 @@ frontend/bindings/** text eol=lf
 *.ttf binary
 *.exe binary
 *.wav binary
+*.rnnn binary
